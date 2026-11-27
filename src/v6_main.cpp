@@ -377,7 +377,7 @@ void loop() {
   static uint32_t lastT = 0;
   float dt = lastT ? (t0 - lastT) / 1000.0f : 0.016f;
   lastT = t0;
-  if (dt > 0.05f) dt = 0.05f;
+  if (dt > 0.11f) dt = 0.11f;
   if (dt <= 0) dt = 0.001f;
 
   M5.update();
@@ -476,9 +476,9 @@ void loop() {
     const float R = 24.0f, L = 31.0f;              // capsule: circle radius / axis half-length (1.4x body)
     const float INERTIA = 600.0f;                  // mass = 1
     const float MX = W * 0.5f - 3, MY = H * 0.5f - 3;
-    float frameDt = dt; if (frameDt > 0.08f) frameDt = 0.08f;
+    float frameDt = dt; if (frameDt > 0.11f) frameDt = 0.11f;
     const float h = 1.0f / 120.0f;
-    int steps = (int)(frameDt / h + 0.5f); if (steps < 1) steps = 1; if (steps > 10) steps = 10;
+    int steps = (int)(frameDt / h + 0.5f); if (steps < 1) steps = 1; if (steps > 14) steps = 14;
     bool contactNow = false;
     float err = wrapPi(standRoll - bAng);
     // ---- body controller (v8): reacts to the body's situation and
@@ -494,24 +494,29 @@ void loop() {
       // then settle into balance with a wobble.
       float gt = (t0 - getupStart) * 0.001f;
       float gb = getupBoost;
+      float sgn = err > 0 ? 1.0f : -1.0f;
       if (gt < 0.25f) {
         float tq = 22000.0f * gb * (err * 0.35f) - 3400.0f * bAngVel;
         float cap = 26000.0f * gb;
         if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
       } else if (gt < 0.85f) {
-        float tq = 30000.0f * gb * err - 4200.0f * bAngVel;
-        float cap = 40000.0f * gb;
+        // heave: proportional + constant effort (a P-only push stalls
+        // against the contact geometry halfway up)
+        float tq = 30000.0f * gb * err + sgn * 8000.0f * gb - 4200.0f * bAngVel;
+        float cap = 46000.0f * gb;
         if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
-        if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 450; ctrlFY = -gravY / gLen * 450; }  // body rises as it stands
+        if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 650; ctrlFY = -gravY / gLen * 650; }  // body rises as it stands
       } else {
-        float tq = 15000.0f * err - 3400.0f * bAngVel;
-        if (tq > 15000) tq = 15000; if (tq < -15000) tq = -15000;
+        float tq = 24000.0f * gb * err + sgn * 6000.0f * gb - 3400.0f * bAngVel;
+        float cap = 30000.0f * gb;
+        if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
+        if (gLen > 100 && grounded && gt < 1.6f) { ctrlFX = -gravX / gLen * 500; ctrlFY = -gravY / gLen * 500; }
       }
-      if (gt > 0.85f && fabsf(err) < 0.1f && fabsf(bAngVel) < 0.6f) { getupActive = false; getupBoost = 1.0f; }
-      else if (gt > 1.2f) { getupActive = false; if (fabsf(err) > 0.9f && getupBoost < 2.2f) getupBoost *= 1.35f; }
+      if (gt > 0.7f && fabsf(err) < 0.3f && fabsf(bAngVel) < 1.2f) { getupActive = false; getupBoost = 1.0f; }
+      else if (gt > 2.2f) { getupActive = false; if (fabsf(err) > 0.9f && getupBoost < 2.2f) getupBoost *= 1.35f; }
     } else if (grounded && fabsf(err) <= 0.55f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
       // inverted-pendulum balance, lightly (user suggestion): gains
