@@ -1,17 +1,14 @@
-// MakoTalk x M5StickS3 - button-triggered Zundamon speech (v2)
-//
-// v2 の要点 (v1 は legacy/new I2S ドライバ競合で abort した):
-//   - M5.Speaker は使わない (new I2S driver を入れると MakoTalk の
-//     legacy driver と共存できず "i2s(legacy): CONFLICT!" で落ちる)。
-//   - ES8311 は M5Unified の有効化コールバックと同じレジスタ列を
-//     I2C で直接書いて初期化する。StickS3 の ES8311 は MCLK ではなく
-//     BCLK からクロックを作る設定 (reg 0x01 = 0xB5) なので、
-//     MakoTalk の BCLK だけでよい。MCLK ポートも不要。
-//   - アンプ (AW8737) は M5PM1 (I2C 0x6E) の GPIO3 を High にする。
-//     GPIO3 の output 化は M5.begin() のボード初期化で済んでいる。
+// MakoTalk x M5StickS3 (v4): Zundamon speech + c20 face animation.
+// - Speech: MakoTalk (i2s_std patched) on I2S_NUM_1, ES8311 clocked from BCLK,
+//   codec/amp initialized over I2C (M5Unified's own register sequence).
+// - Face: baked frames from denno-office c20.html (open / blink / mouth),
+//   drawn via an LGFX sprite. Blink every 2.2-4.5 s; while speaking,
+//   alternate open/mouth frames for lip sync.
+// - Speech runs in its own task so the face loop stays responsive.
 #include <M5Unified.h>
 #include <MakoTalk.h>
 #include <MakoTalkVoiceDefault.h>
+#include "face_frames.h"
 
 static const char* kPhrases[] = {
   "こんにちは、ずんだもんなのだ",
@@ -24,24 +21,40 @@ static int phraseIndex = 0;
 static constexpr uint8_t kPmicAddr = 0x6E;   // M5PM1
 static constexpr uint8_t kCodecAddr = 0x18;  // ES8311
 
-// M5Unified _speaker_enabled_cb_sticks3 と同じ初期化列。
-// 0x32 (DAC音量) だけ 0xBF(0dB) → 0xA7(約-12dB) に下げてある。
+static M5Canvas faceCanvas(&M5.Display);
+static QueueHandle_t speakQueue = nullptr;
+static volatile bool speaking = false;
+
 static void codecAndAmpOn() {
   static constexpr uint8_t kRegs[][2] = {
-    {0x00, 0x80},  // RESET / CSM POWER ON
-    {0x01, 0xB5},  // CLOCK_MANAGER / MCLK source = BCLK
-    {0x02, 0x18},  // CLOCK_MANAGER / MULT_PRE=3
-    {0x0D, 0x01},  // SYSTEM / power up analog circuitry
-    {0x12, 0x00},  // SYSTEM / power-up DAC
-    {0x13, 0x10},  // SYSTEM / enable output to HP drive
-    {0x32, 0xA7},  // DAC volume (約 -12 dB)
-    {0x37, 0x08},  // DAC / bypass equalizer
+    {0x00, 0x80}, {0x01, 0xB5}, {0x02, 0x18}, {0x0D, 0x01},
+    {0x12, 0x00}, {0x13, 0x10}, {0x32, 0xA7}, {0x37, 0x08},
   };
   for (auto& r : kRegs) {
     M5.In_I2C.writeRegister8(kCodecAddr, r[0], r[1], 100000);
   }
-  // アンプ ON: PMIC GPIO3 output high
   M5.In_I2C.bitOn(kPmicAddr, 0x11, 0b00001000, 100000);
+}
+
+static void speakTask(void*) {
+  const char* phrase = nullptr;
+  while (true) {
+    if (xQueueReceive(speakQueue, &phrase, portMAX_DELAY) == pdTRUE) {
+      speaking = true;
+      Serial.printf("[v4] speak: %s\n", phrase);
+      mspeak(phrase);
+      speaking = false;
+    }
+  }
+}
+
+static void queueSpeak(const char* phrase) {
+  if (speakQueue) xQueueSend(speakQueue, &phrase, 0);
+}
+
+static void drawFace(const uint16_t* frame) {
+  memcpy(faceCanvas.getBuffer(), frame, 135 * 240 * 2);
+  faceCanvas.pushSprite(0, 0);
 }
 
 void setup() {
@@ -49,30 +62,53 @@ void setup() {
   auto cfg = M5.config();
   cfg.fallback_board = m5gfx::board_t::board_M5StickS3;
   M5.begin(cfg);
+  Serial.println("[v4] boot");
 
-  M5.Display.setTextSize(2);
-  M5.Display.println("Zundamon");
-  M5.Display.println("BtnA: speak");
-  Serial.println("[sticks3] boot v2");
+  faceCanvas.setColorDepth(16);
+  faceCanvas.createSprite(135, 240);
+  drawFace(kFaceOpen);
 
-  // 先に MakoTalk の I2S (BCLK) を動かしてからコーデックを起こす
   if (!mbegin(MAKOTALK_VOICE_DEFAULT, 17, 15, 14, I2S_NUM_1)) {
+    Serial.printf("[v4] mbegin failed: %s\n", mlastError());
+    M5.Display.setTextSize(2);
     M5.Display.println(mlastError());
-    Serial.printf("[sticks3] mbegin failed: %s\n", mlastError());
     return;
   }
-  Serial.println("[sticks3] mbegin ok");
   codecAndAmpOn();
-  Serial.println("[sticks3] codec+amp on");
-  mspeak("こんにちは、ずんだもんなのだ");
-  Serial.println("[sticks3] spoke greeting");
+  Serial.println("[v4] audio ready");
+
+  speakQueue = xQueueCreate(4, sizeof(const char*));
+  xTaskCreatePinnedToCore(speakTask, "speak", 8192, nullptr, 1, nullptr, 1);
+  queueSpeak("こんにちは、ずんだもんなのだ");
 }
 
 void loop() {
   M5.update();
   if (M5.BtnA.wasPressed()) {
-    Serial.printf("[sticks3] BtnA -> %d\n", phraseIndex);
-    mspeak(kPhrases[phraseIndex]);
+    queueSpeak(kPhrases[phraseIndex]);
     phraseIndex = (phraseIndex + 1) % kPhraseCount;
   }
+
+  static const uint16_t* current = nullptr;
+  static uint32_t nextBlink = 2500;
+  static uint32_t mouthFlip = 0;
+  static bool mouthOpen = false;
+  uint32_t now = millis();
+  const uint16_t* want = kFaceOpen;
+  if (speaking) {
+    if (now >= mouthFlip) {
+      mouthOpen = !mouthOpen;
+      mouthFlip = now + 130;
+    }
+    want = mouthOpen ? kFaceMouth : kFaceOpen;
+  } else if (now >= nextBlink && now < nextBlink + 130) {
+    want = kFaceBlink;
+  } else if (now >= nextBlink + 130) {
+    nextBlink = now + 2200 + (esp_random() % 2300);
+  }
+  if (want != current) {
+    current = want;
+    drawFace(want);
+  }
+  delay(10);
 }
