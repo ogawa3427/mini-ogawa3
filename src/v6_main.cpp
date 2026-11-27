@@ -294,26 +294,6 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     drawn++;
   }
   }
-  // gravity debug gauge: circle + arrow show the physics space's
-  // "down"; a tick line marks the floor edge (user request, v8)
-  {
-    const int cx0 = 17, cy0 = 17;
-    canvas.drawCircle(cx0, cy0, 13, 0x07FF);
-    canvas.fillCircle(cx0, cy0, 1, 0x07FF);
-    if (gDbgLen > 40) {
-      float ux = gDbgX / gDbgLen, uy = gDbgY / gDbgLen;
-      int ex = cx0 + (int)(ux * 10), ey = cy0 + (int)(uy * 10);
-      canvas.drawLine(cx0, cy0, ex, ey, 0xFFE0);
-      canvas.fillCircle(ex, ey, 2, 0xFFE0);
-      if (fabsf(uy) >= fabsf(ux)) {
-        int yy = uy > 0 ? H - 2 : 1;
-        canvas.drawLine(W / 2 - 12, yy, W / 2 + 12, yy, 0x07FF);
-      } else {
-        int xx = ux > 0 ? W - 2 : 1;
-        canvas.drawLine(xx, H / 2 - 12, xx, H / 2 + 12, 0x07FF);
-      }
-    }
-  }
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
   if (++frames % 30 == 0) {
@@ -477,9 +457,9 @@ void loop() {
   static float bAng = 0, bAngVel = 0;
   static bool bInit = false, grounded = false;
   static float restTime = 0, frameImpact = 0;
-  static uint32_t landBoostUntil = 0, stunUntil = 0, getupUntil = 0;
+  static uint32_t landBoostUntil = 0, stunUntil = 0, getupStart = 0;
   static bool getupActive = false;
-  float ctrlTorque = 0, impX = 0, impY = 0, impAng = 0;
+  float ctrlTorque = 0, ctrlFX = 0, ctrlFY = 0, impX = 0, impY = 0, impAng = 0;
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
   float standRoll = bAng;
   // Only trust the in-plane gravity direction when it is strong.
@@ -508,10 +488,25 @@ void loop() {
     if ((int32_t)(stunUntil - t0) > 0) {
       ctrlTorque = 0;  // knocked silly by a hard landing
     } else if (getupActive) {
-      float tq = 30000.0f * err - 3000.0f * bAngVel;   // heave up
-      if (tq > 42000) tq = 42000; if (tq < -42000) tq = -42000;
-      ctrlTorque = tq;
-      if ((fabsf(err) < 0.12f && fabsf(bAngVel) < 0.8f) || (int32_t)(getupUntil - t0) <= 0) getupActive = false;
+      // get-up MOTION in 3 phases (user request, v8.1): push up on
+      // the arms and roll partway, heave up while the body rises,
+      // then settle into balance with a wobble.
+      float gt = (t0 - getupStart) * 0.001f;
+      if (gt < 0.25f) {
+        float tq = 22000.0f * (err * 0.35f) - 2600.0f * bAngVel;
+        if (tq > 26000) tq = 26000; if (tq < -26000) tq = -26000;
+        ctrlTorque = tq;
+      } else if (gt < 0.85f) {
+        float tq = 30000.0f * err - 3000.0f * bAngVel;
+        if (tq > 42000) tq = 42000; if (tq < -42000) tq = -42000;
+        ctrlTorque = tq;
+        if (gLen > 100) { ctrlFX = -gravX / gLen * 480; ctrlFY = -gravY / gLen * 480; }  // body rises as it stands
+      } else {
+        float tq = 15000.0f * err - 2600.0f * bAngVel;
+        if (tq > 15000) tq = 15000; if (tq < -15000) tq = -15000;
+        ctrlTorque = tq;
+      }
+      if (gt > 1.2f || (gt > 0.85f && fabsf(err) < 0.1f && fabsf(bAngVel) < 0.6f)) getupActive = false;
     } else if (grounded && fabsf(err) <= 0.55f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
       float tq = (15000.0f * err - 2600.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
@@ -524,7 +519,7 @@ void loop() {
     if (!getupActive && (int32_t)(stunUntil - t0) <= 0 && grounded && fabsf(err) > 0.9f && fabsf(bAngVel) < 0.5f && speed < 30) {
       restTime += frameDt;
       if (restTime > 0.4f) {
-        getupActive = true; getupUntil = t0 + 900; restTime = 0;
+        getupActive = true; getupStart = t0; restTime = 0;
         impX = sinf(bAng) * 100; impY = -cosf(bAng) * 100;      // push off the surface
         impAng = (err > 0 ? 1 : -1) * 2.6f;
         Serial.println("[v8] get up!");
@@ -533,6 +528,7 @@ void loop() {
     frameImpact = 0;
     for (int s = 0; s < steps; s++) {
       physVX += gravX * h; physVY += gravY * h;
+      physVX += ctrlFX * h; physVY += ctrlFY * h;   // controller force (get-up rise)
       bAngVel += ctrlTorque * (grounded ? 1.0f : 0.15f) / INERTIA * h;  // in air: only a cat-like twist
       if (s == 0 && (impX != 0 || impY != 0 || impAng != 0)) {
         physVX += impX; physVY += impY; bAngVel += impAng;
