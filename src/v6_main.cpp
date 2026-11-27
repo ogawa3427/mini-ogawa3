@@ -215,7 +215,7 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
   float cy = cosf(angle), sy = sinf(angle);
   float ct = cosf(tilt), st = sinf(tilt);
   const float tx = gModel.center[0], ty = gModel.center[1], tz = gModel.center[2];
-  const float dist = 5.0f;  // character height ~80 px = 1/3 of screen height
+  const float dist = 3.57f;  // character height ~112 px (1.4x, user: motion was hard to see)
   const float f = 447.9f;
   const float inv = gModel.invScale;
 
@@ -472,7 +472,7 @@ void loop() {
   }
   gDbgX = gravX; gDbgY = gravY; gDbgLen = gLen;
   {
-    const float R = 17.0f, L = 22.0f;              // capsule: circle radius / axis half-length
+    const float R = 24.0f, L = 31.0f;              // capsule: circle radius / axis half-length (1.4x body)
     const float INERTIA = 600.0f;                  // mass = 1
     const float MX = W * 0.5f - 3, MY = H * 0.5f - 3;
     float frameDt = dt; if (frameDt > 0.08f) frameDt = 0.08f;
@@ -493,23 +493,23 @@ void loop() {
       // then settle into balance with a wobble.
       float gt = (t0 - getupStart) * 0.001f;
       if (gt < 0.25f) {
-        float tq = 22000.0f * (err * 0.35f) - 2600.0f * bAngVel;
-        if (tq > 26000) tq = 26000; if (tq < -26000) tq = -26000;
+        float tq = 22000.0f * (err * 0.35f) - 3400.0f * bAngVel;
+        if (tq > 20000) tq = 20000; if (tq < -20000) tq = -20000;
         ctrlTorque = tq;
       } else if (gt < 0.85f) {
-        float tq = 30000.0f * err - 3000.0f * bAngVel;
-        if (tq > 42000) tq = 42000; if (tq < -42000) tq = -42000;
+        float tq = 24000.0f * err - 4200.0f * bAngVel;
+        if (tq > 26000) tq = 26000; if (tq < -26000) tq = -26000;
         ctrlTorque = tq;
-        if (gLen > 100) { ctrlFX = -gravX / gLen * 480; ctrlFY = -gravY / gLen * 480; }  // body rises as it stands
+        if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 300; ctrlFY = -gravY / gLen * 300; }  // body rises as it stands
       } else {
-        float tq = 15000.0f * err - 2600.0f * bAngVel;
+        float tq = 15000.0f * err - 3400.0f * bAngVel;
         if (tq > 15000) tq = 15000; if (tq < -15000) tq = -15000;
         ctrlTorque = tq;
       }
       if (gt > 1.2f || (gt > 0.85f && fabsf(err) < 0.1f && fabsf(bAngVel) < 0.6f)) getupActive = false;
     } else if (grounded && fabsf(err) <= 0.55f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
-      float tq = (15000.0f * err - 2600.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
+      float tq = (15000.0f * err - 3200.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
       float cap = 13000.0f * boost;
       if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
       ctrlTorque = tq;
@@ -520,8 +520,8 @@ void loop() {
       restTime += frameDt;
       if (restTime > 0.4f) {
         getupActive = true; getupStart = t0; restTime = 0;
-        impX = sinf(bAng) * 100; impY = -cosf(bAng) * 100;      // push off the surface
-        impAng = (err > 0 ? 1 : -1) * 2.6f;
+        impX = sinf(bAng) * 70; impY = -cosf(bAng) * 70;      // push off the surface
+        impAng = (err > 0 ? 1 : -1) * 1.2f;
         Serial.println("[v8] get up!");
       }
     }
@@ -529,10 +529,14 @@ void loop() {
     for (int s = 0; s < steps; s++) {
       physVX += gravX * h; physVY += gravY * h;
       physVX += ctrlFX * h; physVY += ctrlFY * h;   // controller force (get-up rise)
-      bAngVel += ctrlTorque * (grounded ? 1.0f : 0.15f) / INERTIA * h;  // in air: only a cat-like twist
+      bAngVel += ctrlTorque * (grounded ? 1.0f : 0.0f) / INERTIA * h;  // no air torque: it pumped spin and diverged (v8.2)
       if (s == 0 && (impX != 0 || impY != 0 || impAng != 0)) {
         physVX += impX; physVY += impY; bAngVel += impAng;
       }
+      // hard clamps: the motion must never diverge
+      if (bAngVel > 7) bAngVel = 7; if (bAngVel < -7) bAngVel = -7;
+      float spd = sqrtf(physVX * physVX + physVY * physVY);
+      if (spd > 700) { physVX *= 700 / spd; physVY *= 700 / spd; }
       physX += physVX * h; physY += physVY * h;
       bAng += bAngVel * h;
       float upx = sinf(bAng), upy = -cosf(bAng);
@@ -575,7 +579,7 @@ void loop() {
       }
       float drag = grounded ? 0.6f : 0.15f;
       physVX *= (1 - drag * h); physVY *= (1 - drag * h);
-      bAngVel *= (1 - (grounded ? 1.2f : 0.25f) * h);
+      bAngVel *= (1 - (grounded ? 2.0f : 0.25f) * h);
       if (grounded && fabsf(physVX) < 6 && fabsf(physVY) < 6 && fabsf(bAngVel) < 0.12f) {
         physVX *= 0.8f; physVY *= 0.8f; bAngVel *= 0.8f;   // at rest: sleep
       }
