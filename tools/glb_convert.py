@@ -99,6 +99,7 @@ def main():
             else:
                 idx = np.arange(len(pos), dtype=np.int64)
             mat = js["materials"][prim["material"]] if "material" in prim else {}
+            dbl = 1 if mat.get("doubleSided") else 0
             rgba = mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
             r8, g8, b8 = (max(0, min(255, round(srgb(c) * 255))) for c in rgba[:3])
             color = ((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3)
@@ -108,7 +109,7 @@ def main():
                 ln = np.linalg.norm(nrm)
                 nrm = nrm / ln if ln > 0 else np.array([0.0, 0.0, 1.0])
                 tris.append((base + a, base + b, base + c, color,
-                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127))))
+                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl))
     V = np.array(verts)
     lo, hi = V.min(axis=0), V.max(axis=0)
     center = (lo + hi) / 2
@@ -122,7 +123,7 @@ def main():
         f.write(struct.pack("<f", scale / 32767.0))
         f.write(q.astype("<i2").tobytes())
         for t in tris:
-            f.write(struct.pack("<3H H 3b B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], 0))
+            f.write(struct.pack("<3H H 3b B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]))
 
     raw = open(OUT_BIN, "rb").read()
     with open(OUT_H, "w") as f:

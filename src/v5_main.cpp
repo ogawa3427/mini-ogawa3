@@ -1,7 +1,10 @@
-// V5: full-scratch tiny 3D engine on M5StickS3 (no MakoTalk in this env).
-// Renders model_c20 (MDL1) with a z-buffered flat-shaded rasterizer.
-// Screen: 135x240. No backface culling in v5.0 (z-buffer decides).
+// V5.1: full-scratch tiny 3D engine on M5StickS3.
+// MDL1 model, z-buffer, flat toon-ish shading.
+// Speed: backface culling (per-face doubleSided flag exempt), integer
+// edge-function rasterizer with incremental stepping, frame/z buffers
+// in internal SRAM (PSRAM fill was the v5.0 bottleneck).
 #include <M5Unified.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <string.h>
 #include "model_c20_data.h"
@@ -9,13 +12,12 @@
 static constexpr int W = 135;
 static constexpr int H = 240;
 
-// ---- MDL1 model ----
 struct Model {
   uint32_t nv, nt;
   float center[3];
   float invScale;
-  const int16_t* verts;   // nv * 3
-  const uint8_t* tris;    // nt * 12 bytes: u16 i0,i1,i2, u16 color, i8 n[3], u8 pad
+  const int16_t* verts;
+  const uint8_t* tris;  // 12B: u16 i0,i1,i2, u16 color, i8 n[3], u8 flags(bit0=doubleSided)
 };
 static Model gModel;
 
@@ -31,70 +33,101 @@ static bool loadModel() {
   return true;
 }
 
-// ---- frame buffers ----
 static M5Canvas canvas(&M5.Display);
-static int16_t* zbuf = nullptr;      // W*H, smaller = nearer
-static float* proj = nullptr;        // per-vertex: sx, sy, zview  (nv * 3)
+static int16_t* zbuf = nullptr;
+static float* proj = nullptr;  // sx, sy, zv per vertex
 
 static inline uint16_t swap565(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 
 static uint16_t shadeColor(uint16_t c, float s) {
-  int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
-  r = (int)(r * s); g = (int)(g * s); b = (int)(b * s);
-  if (r > 31) r = 31; if (g > 63) g = 63; if (b > 31) b = 31;
+  int r = (int)((c >> 11 & 31) * s);
+  int g = (int)((c >> 5 & 63) * s);
+  int b = (int)((c & 31) * s);
+  if (r > 31) r = 31;
+  if (g > 63) g = 63;
+  if (b > 31) b = 31;
   return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
-struct Tri {
-  float x0, y0, x1, y1, x2, y2;
-  float z0, dzdx, dzdy;
-  uint16_t color;
-};
-
-static void rasterize(const Tri& t) {
-  int minx = (int)floorf(fminf(t.x0, fminf(t.x1, t.x2)));
-  int maxx = (int)ceilf(fmaxf(t.x0, fmaxf(t.x1, t.x2)));
-  int miny = (int)floorf(fminf(t.y0, fminf(t.y1, t.y2)));
-  int maxy = (int)ceilf(fmaxf(t.y0, fmaxf(t.y1, t.y2)));
-  if (minx < 0) minx = 0; if (miny < 0) miny = 0;
-  if (maxx > W - 1) maxx = W - 1; if (maxy > H - 1) maxy = H - 1;
+// Fixed-point rasterizer. Screen coords scaled by 16 (1/16 px).
+// Front faces have negative signed area in this projection (y-down).
+static void rasterize(int32_t x0, int32_t y0, float z0,
+                      int32_t x1, int32_t y1, float z1,
+                      int32_t x2, int32_t y2, float z2, uint16_t color) {
+  int minx = (int)((std::min(std::min(x0, x1), x2)) >> 4);
+  int maxx = (int)((std::max(std::max(x0, x1), x2)) >> 4);
+  int miny = (int)((std::min(std::min(y0, y1), y2)) >> 4);
+  int maxy = (int)((std::max(std::max(y0, y1), y2)) >> 4);
+  if (minx < 0) minx = 0;
+  if (miny < 0) miny = 0;
+  if (maxx > W - 1) maxx = W - 1;
+  if (maxy > H - 1) maxy = H - 1;
   if (minx > maxx || miny > maxy) return;
-  float area = (t.x1 - t.x0) * (t.y2 - t.y0) - (t.y1 - t.y0) * (t.x2 - t.x0);
-  if (area == 0) return;
-  float inv = 1.0f / area;
+
+  // edge function for edge a->b at point p: E = (p.x-a.x)*(b.y-a.y) - (p.y-a.y)*(b.x-a.x)
+  // start at pixel center of (minx, miny): coords in 1/16 units = minx*16+8
+  int32_t px = minx * 16 + 8, py = miny * 16 + 8;
+  int32_t e0 = (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1);  // opposite v0
+  int32_t e1 = (px - x2) * (y0 - y2) - (py - y2) * (x0 - x2);  // opposite v1
+  int32_t e2 = (px - x0) * (y1 - y0) - (py - y0) * (x1 - x0);  // opposite v2
+  int32_t e0dx = (y2 - y1) * 16, e0dy = -(x2 - x1) * 16;
+  int32_t e1dx = (y0 - y2) * 16, e1dy = -(x0 - x2) * 16;
+  int32_t e2dx = (y1 - y0) * 16, e2dy = -(x1 - x0) * 16;
+
+  // depth plane in screen space (float px coords)
+  float fx0 = x0 / 16.0f, fy0 = y0 / 16.0f, fx1 = x1 / 16.0f, fy1 = y1 / 16.0f;
+  float fx2 = x2 / 16.0f, fy2 = y2 / 16.0f;
+  float a2 = (fx1 - fx0) * (fy2 - fy0) - (fy1 - fy0) * (fx2 - fx0);
+  if (a2 == 0) return;
+  float dzdx = ((z1 - z0) * (fy2 - fy0) - (z2 - z0) * (fy1 - fy0)) / a2;
+  float dzdy = ((z2 - z0) * (fx1 - fx0) - (z1 - z0) * (fx2 - fx0)) / a2;
+  // z accumulator: value = zv * 8000, with 8 fractional bits, stepped per pixel
+  int32_t zStepX = (int32_t)(dzdx * 8000.0f * 256.0f);
+  int32_t zStepY = (int32_t)(dzdy * 8000.0f * 256.0f);
+  int32_t zRow = (int32_t)((z0 + dzdx * (minx + 0.5f - fx0) + dzdy * (miny + 0.5f - fy0)) * 8000.0f * 256.0f);
+
   uint16_t* fb = (uint16_t*)canvas.getBuffer();
+  uint16_t pix = swap565(color);
   for (int y = miny; y <= maxy; y++) {
-    float py = y + 0.5f;
-    float zrow = t.z0 + t.dzdy * (py - t.y0);
-    for (int x = minx; x <= maxx; x++) {
-      float px = x + 0.5f;
-      float w0 = ((t.x1 - px) * (t.y2 - py) - (t.y1 - py) * (t.x2 - px)) * inv;
-      float w1 = ((t.x2 - px) * (t.y0 - py) - (t.y2 - py) * (t.x0 - px)) * inv;
-      float w2 = 1.0f - w0 - w1;
-      if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-      float zf = zrow + t.dzdx * (px - t.x0);
-      int16_t z = (int16_t)(zf * 8000.0f);
-      int idx = y * W + x;
-      if (z < zbuf[idx]) {
-        zbuf[idx] = z;
-        fb[idx] = swap565(t.color);
+    int32_t ee0 = e0, ee1 = e1, ee2 = e2;
+    int32_t zz = zRow;
+    int idx = y * W + minx;
+    for (int x = minx; x <= maxx; x++, idx++) {
+      // interior: all edge functions have the same sign as area (negative here)
+      if (ee0 <= 0 && ee1 <= 0 && ee2 <= 0) {
+        int16_t z = (int16_t)(zz >> 8);
+        if (z < zbuf[idx]) {
+          zbuf[idx] = z;
+          fb[idx] = pix;
+        }
       }
+      ee0 += e0dx; ee1 += e1dx; ee2 += e2dx;
+      zz += zStepX;
     }
+    e0 += e0dy; e1 += e1dy; e2 += e2dy;
+    zRow += zStepY;
   }
 }
 
 static void render(float angle, float bob, uint32_t t0) {
-  // background
   uint16_t* fb = (uint16_t*)canvas.getBuffer();
-  uint16_t bg = swap565((uint16_t)(((0x2A >> 3) << 11) | ((0x35 >> 2) << 5) | (0x60 >> 3)));
-  for (int i = 0; i < W * H; i++) { fb[i] = bg; zbuf[i] = 32767; }
+  // background: vertical gradient (dark blue)
+  for (int y = 0; y < H; y++) {
+    int t = y * 255 / (H - 1);
+    int r = (0x1C + (0x30 - 0x1C) * t / 255) >> 3;
+    int g = (0x26 + (0x3A - 0x26) * t / 255) >> 2;
+    int b = (0x47 + (0x63 - 0x47) * t / 255) >> 3;
+    uint16_t bg = swap565((uint16_t)((r << 11) | (g << 5) | b));
+    uint16_t* row = fb + y * W;
+    for (int x = 0; x < W; x++) row[x] = bg;
+  }
+  memset(zbuf, 0x7F, W * H * 2);
 
   float cy = cosf(angle), sy = sinf(angle);
   float tilt = 0.08f, ct = cosf(tilt), st = sinf(tilt);
-  // target: bust-up framing (matches the baked face composition)
   const float tx = gModel.center[0], ty = gModel.center[1] + 0.163f, tz = gModel.center[2];
   const float dist = 1.082f;
-  const float f = 447.9f;  // (H/2)/tan(15deg)
+  const float f = 447.9f;
   const float inv = gModel.invScale;
 
   for (uint32_t i = 0; i < gModel.nv; i++) {
@@ -104,7 +137,7 @@ static void render(float angle, float bob, uint32_t t0) {
     float xr = x * cy + z * sy;
     float zr = -x * sy + z * cy;
     float yr = y * ct - zr * st;
-    float zf = zr * ct + y * st;   // note: tilt applied around X
+    float zf = zr * ct + y * st;
     float zv = dist - zf;
     if (zv < 0.05f) zv = 0.05f;
     proj[i * 3 + 0] = W * 0.5f + xr * f / zv;
@@ -112,39 +145,46 @@ static void render(float angle, float bob, uint32_t t0) {
     proj[i * 3 + 2] = zv;
   }
 
-  // light (world space, pointing from upper-left-front)
   const float lx = 0.35f, ly = 0.75f, lz = 0.55f;
-  uint32_t drawn = 0;
+  uint32_t drawn = 0, culled = 0;
   for (uint32_t i = 0; i < gModel.nt; i++) {
     const uint8_t* t = gModel.tris + i * 12;
     uint16_t i0, i1, i2, col;
-    memcpy(&i0, t + 0, 2); memcpy(&i1, t + 2, 2); memcpy(&i2, t + 4, 2);
+    memcpy(&i0, t + 0, 2);
+    memcpy(&i1, t + 2, 2);
+    memcpy(&i2, t + 4, 2);
     memcpy(&col, t + 6, 2);
+    bool dbl = (t[11] & 1) != 0;
     float ax = proj[i0 * 3], ay = proj[i0 * 3 + 1], az = proj[i0 * 3 + 2];
     float bx = proj[i1 * 3], by = proj[i1 * 3 + 1], bz = proj[i1 * 3 + 2];
     float cx = proj[i2 * 3], cyy = proj[i2 * 3 + 1], cz = proj[i2 * 3 + 2];
     float area = (bx - ax) * (cyy - ay) - (by - ay) * (cx - ax);
+    if (area > 0) {  // back face in this projection
+      if (!dbl) { culled++; continue; }
+      // flip winding for double-sided back faces
+      float tmpx = bx, tmpy = by, tmpz = bz;
+      bx = cx; by = cyy; bz = cz; cx = tmpx; cyy = tmpy; cz = tmpz;
+    }
     if (area == 0) continue;
-    // depth plane coefficients (affine in screen space)
-    float dzdx = ((bz - az) * (cyy - ay) - (cz - az) * (by - ay)) / area;
-    float dzdy = ((cz - az) * (bx - ax) - (bz - az) * (cx - ax)) / area;
-    // rotate face normal
     float nx = (int8_t)t[8] / 127.0f, ny = (int8_t)t[9] / 127.0f, nz = (int8_t)t[10] / 127.0f;
     float nxr = nx * cy + nz * sy;
     float nzr = -nx * sy + nz * cy;
     float diff = nxr * lx + ny * ly + nzr * lz;
     if (diff < 0) diff = 0;
-    float s = 0.45f + 0.55f * diff;
-    Tri tri{ax, ay, bx, by, cx, cyy, az, dzdx, dzdy, shadeColor(col, s)};
-    rasterize(tri);
+    // toon bands with contrast
+    float s = diff < 0.25f ? 0.42f : (diff < 0.6f ? 0.72f : 1.0f);
+    if (nzr < 0.2f) s *= 0.85f;  // silhouette darkening
+    rasterize((int32_t)lrintf(ax * 16), (int32_t)lrintf(ay * 16), az,
+              (int32_t)lrintf(bx * 16), (int32_t)lrintf(by * 16), bz,
+              (int32_t)lrintf(cx * 16), (int32_t)lrintf(cyy * 16), cz,
+              shadeColor(col, s));
     drawn++;
   }
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
   if (++frames % 30 == 0) {
-    uint32_t now = millis();
-    Serial.printf("[v5] frame %lu ms, tris drawn %lu/%lu\n",
-                  (unsigned long)(now - t0), (unsigned long)drawn, (unsigned long)gModel.nt);
+    Serial.printf("[v5] frame %lu ms, drawn %lu, culled %lu\n",
+                  (unsigned long)(millis() - t0), (unsigned long)drawn, (unsigned long)culled);
   }
 }
 
@@ -154,19 +194,28 @@ void setup() {
   cfg.fallback_board = m5gfx::board_t::board_M5StickS3;
   M5.begin(cfg);
   M5.Display.setRotation(0);
-  if (!loadModel()) { Serial.println("[v5] model load FAILED"); return; }
+  if (!loadModel()) {
+    Serial.println("[v5] model load FAILED");
+    return;
+  }
   Serial.printf("[v5] model ok: %lu verts, %lu tris\n",
                 (unsigned long)gModel.nv, (unsigned long)gModel.nt);
+  canvas.setPsram(false);  // internal SRAM framebuffer (fast fill)
   canvas.setColorDepth(16);
-  canvas.createSprite(W, H);
-  zbuf = (int16_t*)ps_malloc(W * H * 2);
+  if (!canvas.createSprite(W, H)) {
+    Serial.println("[v5] sprite alloc failed, falling back to PSRAM");
+    canvas.setPsram(true);
+    canvas.createSprite(W, H);
+  }
+  zbuf = (int16_t*)heap_caps_malloc(W * H * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!zbuf) zbuf = (int16_t*)ps_malloc(W * H * 2);
   proj = (float*)ps_malloc(gModel.nv * 3 * 4);
-  Serial.println("[v5] buffers ready");
+  Serial.printf("[v5] buffers ready (zbuf: %s)\n", zbuf ? "ok" : "FAILED");
 }
 
 void loop() {
   uint32_t t0 = millis();
-  float angle = sinf(t0 * 0.00035f) * 0.45f;          // slow sway, +-26 deg
-  float bob = sinf(t0 * 0.0011f) * 0.006f;            // breathing
+  float angle = sinf(t0 * 0.00035f) * 0.45f;
+  float bob = sinf(t0 * 0.0011f) * 0.006f;
   render(angle, bob, t0);
 }
