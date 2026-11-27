@@ -515,6 +515,7 @@ void loop() {
   }
 
   // --- box physics: fall/slide inside the screen; feet stay in the box ---
+  static float airTime = 0, flailAmt = 0;
   physVX += gravX * dt;
   physVY += gravY * dt;
   physX += physVX * dt;
@@ -540,12 +541,19 @@ void loop() {
     if (contact) { physVX *= 0.85f; physVY *= 0.85f; }  // friction
     physVX *= 0.98f; physVY *= 0.98f;                   // slight air drag
     if (gLen < 300) { physVX *= 0.90f; physVY *= 0.90f; }  // resting nearly flat: desk friction
+    // free fall: airborne and moving -> flail (awa-awa)
+    if (contact) airTime = 0; else airTime += dt;
+    float flailTarget = (airTime > 0.12f && (fabsf(physVX) + fabsf(physVY)) > 60) ? 1.0f : 0.0f;
+    float fl = dt * 10; if (fl > 1) fl = 1;
+    flailAmt += (flailTarget - flailAmt) * fl;
   }
 
   float angle = imuYaw * 0.6f + sinf(t0 * 0.00035f) * 0.05f;
   float tilt = 0.08f + imuPitch + (speaking ? sinf(t0 * 0.013f) * 0.03f : 0);
   float bob = sinf(t0 * 0.0011f) * 0.006f + (speaking ? sinf(t0 * 0.02f) * 0.004f : 0);
-  render(angle, tilt, bob, physX, physY, bodyRoll, t0);
+  float flailRoll = sinf(t0 * 0.050f) * 0.32f * flailAmt;        // panic wobble
+  float flailYaw = sinf(t0 * 0.037f + 1.3f) * 0.5f * flailAmt;   // looking around frantically
+  render(angle + flailYaw, tilt, bob, physX, physY, bodyRoll + flailRoll, t0);
   static uint32_t logCnt = 0;
   if (imuOk && ++logCnt % 45 == 0) {
     Serial.printf("[imu] a=(%.2f, %.2f, %.2f) pitch=%.2f pos=(%.0f, %.0f) roll=%.2f stand=%.2f st=%d\n",
