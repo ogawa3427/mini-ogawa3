@@ -440,119 +440,119 @@ void loop() {
   imuYaw += (targetYaw - imuYaw) * 0.22f;
   imuPitch += (targetPitch - imuPitch) * 0.22f;
 
-  // --- gravity-aligned standing, with tumble & get-up ---
-  static float bodyRoll = 0;   // character's screen-plane roll (0 = upright)
-  static int bodyState = 0;    // 0=stand, 1=fallen, 2=getting up
-  static float fallenRoll = 0;
-  static uint32_t fallenUntil = 0;
+  // ================= rigid-body physics (v7) =================
+  // A little human in a box (user's model). The body is a capsule:
+  // two circles on the body axis, with position, velocity, angle
+  // and angular velocity. Gravity comes from the IMU. Wall contacts
+  // apply impulses AT the contact point, so hits create torque:
+  // the body tips, spins and tumbles like a body, not a point.
+  // Balance is a limited torque applied only while touching a
+  // surface; lying flat for a while triggers a push-off get-up.
   auto wrapPi = [](float a) {
     while (a > PI) a -= 2 * PI;
     while (a < -PI) a += 2 * PI;
     return a;
   };
+  static float bAng = 0, bAngVel = 0;
+  static bool bInit = false, grounded = false;
+  static float stuckTime = 0;
+  static uint32_t landBoostUntil = 0;
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
-  static bool rollInit = false;
-  static uint32_t tumbleArm = 0;
-  float standRoll = bodyRoll;
+  float standRoll = bAng;
   // Only trust the in-plane gravity direction when it is strong.
-  // Lying nearly flat (az dominant), its direction is noise and the
-  // character snapped to +-90 deg in a corner (bug seen 22:31).
   if (gLen > 800) {
     float ghx = gravX / gLen, ghy = gravY / gLen;  // unit gravity dir (screen, y-down)
     standRoll = atan2f(-ghx, ghy);                 // character up = -gravity
-    if (!rollInit) { bodyRoll = standRoll; rollInit = true; }
+    if (!bInit) { bAng = standRoll; bInit = true; }
   } else {
-    standRoll = 0;  // nearly flat: ease back to screen-upright, never tumble
+    standRoll = 0;  // nearly flat: balance toward screen-upright
   }
-  float diff = wrapPi(standRoll - bodyRoll);
-  // Tumble only on a SUSTAINED big change (250 ms). Swinging the
-  // device around made standRoll spike and tumble fired constantly,
-  // leaving the character lying sideways while upright (22:34 photo).
-  if (bodyState == 0 && gLen > 800 && fabsf(diff) > 0.55f) {  // tumble threshold (user: 0.9 was too big)
-    if (tumbleArm == 0) tumbleArm = t0;
-    if (t0 - tumbleArm > 250) {
-      bodyState = 1;
-      // fall flat onto the CURRENT floor: body axis parallel to the
-      // floor (perpendicular to gravity), on the nearer side
-      float ghx = gravX / gLen, ghy = gravY / gLen;
-      float thA = atan2f(ghy, ghx);    // up = (ghy, -ghx)  -> roll = atan2(up.x, -up.y)
-      float thB = atan2f(-ghy, -ghx);  // up = (-ghy, ghx)
-      fallenRoll = (fabsf(wrapPi(thA - bodyRoll)) < fabsf(wrapPi(thB - bodyRoll))) ? thA : thB;
-      fallenUntil = t0 + 600;
-      tumbleArm = 0;
-      Serial.println("[v6] tumble!");
-    }
-  } else {
-    tumbleArm = 0;
-  }
-  // --- body motion: the roll belongs to a physical body with
-  // inertia, not a servo (user's model: a little human living in the
-  // screen). A spring pulls it toward the target pose; damping is
-  // under 1 so it overshoots and settles like a person regaining
-  // balance, and getting up starts with a push off the floor.
-  static float bodyAngVel = 0;
-  static uint32_t landBoostUntil = 0;
-  float rollTarget = standRoll;
-  float kp = 40.0f, kd = 7.5f;              // standing balance
-  if (bodyState == 1) {
-    rollTarget = fallenRoll;
-    kp = 90.0f; kd = 9.0f;                  // falling: fast
-    if ((int32_t)(t0 - fallenUntil) >= 0) {
-      bodyState = 2;
-      float upx = sinf(bodyRoll), upy = -cosf(bodyRoll);
-      physVX += upx * 55; physVY += upy * 55;  // push off the floor
-      bodyAngVel = -((wrapPi(standRoll - bodyRoll) > 0) ? 1 : -1) * 1.1f;  // wind-up
-    }
-  } else if (bodyState == 2) {
-    kp = 26.0f; kd = 5.2f;                  // getting up: effortful, overshoots
-    if (fabsf(diff) < 0.05f && fabsf(bodyAngVel) < 0.4f) bodyState = 0;
-  }
-  // just after a landing, snap back to standing quickly (user:
-  // the return was too slow)
-  if (bodyState != 1 && (int32_t)(landBoostUntil - t0) > 0) { kp *= 2.4f; kd *= 1.35f; }
   {
-    float err = wrapPi(rollTarget - bodyRoll);
-    bodyAngVel += (kp * err - kd * bodyAngVel) * dt;
-    bodyRoll = wrapPi(bodyRoll + bodyAngVel * dt);
-    // slamming into the fallen pose rebounds a little
-    if (bodyState == 1 && fabsf(err) < 0.06f && fabsf(bodyAngVel) > 1.2f) bodyAngVel *= -0.25f;
+    const float R = 17.0f, L = 22.0f;              // capsule: circle radius / axis half-length
+    const float INERTIA = 600.0f;                  // mass = 1
+    const float MX = W * 0.5f - 3, MY = H * 0.5f - 3;
+    float frameDt = dt; if (frameDt > 0.08f) frameDt = 0.08f;
+    const float h = 1.0f / 120.0f;
+    int steps = (int)(frameDt / h + 0.5f); if (steps < 1) steps = 1; if (steps > 10) steps = 10;
+    bool contactNow = false;
+    float err = wrapPi(standRoll - bAng);
+    float kpB = 24000.0f, kdB = 4500.0f;            // balance torque gains
+    if ((int32_t)(landBoostUntil - t0) > 0) { kpB *= 2.2f; kdB *= 1.35f; }  // recover fast after landing
+    // stuck lying flat on a surface? -> push off and heave up
+    if (grounded && fabsf(err) > 0.95f && fabsf(bAngVel) < 1.2f) stuckTime += frameDt; else stuckTime = 0;
+    bool pushOff = false;
+    if (stuckTime > 0.35f) { pushOff = true; stuckTime = -0.6f; }
+    for (int s = 0; s < steps; s++) {
+      physVX += gravX * h; physVY += gravY * h;
+      if (grounded) {
+        float tq = kpB * err - kdB * bAngVel;
+        const float TQMAX = 34000.0f;
+        if (tq > TQMAX) tq = TQMAX; if (tq < -TQMAX) tq = -TQMAX;
+        bAngVel += tq / INERTIA * h;
+      }
+      if (pushOff && s == 0) {
+        float upx = sinf(bAng), upy = -cosf(bAng);
+        physVX += upx * 95; physVY += upy * 95;
+        bAngVel += (err > 0 ? 1 : -1) * 2.4f;
+      }
+      physX += physVX * h; physY += physVY * h;
+      bAng += bAngVel * h;
+      float upx = sinf(bAng), upy = -cosf(bAng);
+      for (int c = 0; c < 2; c++) {                // both capsule circles
+        float sgn = c == 0 ? 1.0f : -1.0f;
+        float ox = upx * L * sgn, oy = upy * L * sgn;   // COM -> circle center
+        float px = physX + ox, py = physY + oy;
+        for (int w = 0; w < 4; w++) {              // 4 walls
+          float nx = 0, ny = 0, pen = 0;
+          if (w == 0) { nx = -1; pen = (px + R) - MX; }
+          if (w == 1) { nx = 1;  pen = (-MX) - (px - R); }
+          if (w == 2) { ny = -1; pen = (py + R) - MY; }
+          if (w == 3) { ny = 1;  pen = (-MY) - (py - R); }
+          if (pen <= 0) continue;
+          contactNow = true;
+          physX += nx * pen; physY += ny * pen;   // positional correction
+          px += nx * pen; py += ny * pen;
+          float vpx = physVX - bAngVel * oy, vpy = physVY + bAngVel * ox;  // point velocity
+          float vn = vpx * nx + vpy * ny;
+          if (vn < 0) {
+            float rn = ox * ny - oy * nx;
+            float eff = 1.0f + rn * rn / INERTIA;
+            float e = (vn < -60) ? 0.22f : 0.0f;   // restitution on hard hits
+            float j = -(1 + e) * vn / eff;
+            physVX += j * nx; physVY += j * ny;
+            bAngVel += (ox * (j * ny) - oy * (j * nx)) / INERTIA;
+            float tx = -ny, ty = nx;               // friction along the wall
+            float vpx2 = physVX - bAngVel * oy, vpy2 = physVY + bAngVel * ox;
+            float vt = vpx2 * tx + vpy2 * ty;
+            float rt = ox * ty - oy * tx;
+            float effT = 1.0f + rt * rt / INERTIA;
+            float jt = -vt * 0.55f / effT;
+            float jmax = 0.8f * j;
+            if (jt > jmax) jt = jmax; if (jt < -jmax) jt = -jmax;
+            physVX += jt * tx; physVY += jt * ty;
+            bAngVel += (ox * (jt * ty) - oy * (jt * tx)) / INERTIA;
+          }
+        }
+      }
+      float drag = grounded ? 0.6f : 0.15f;
+      physVX *= (1 - drag * h); physVY *= (1 - drag * h);
+      bAngVel *= (1 - (grounded ? 1.2f : 0.25f) * h);
+      if (grounded && fabsf(physVX) < 6 && fabsf(physVY) < 6 && fabsf(bAngVel) < 0.12f) {
+        physVX *= 0.8f; physVY *= 0.8f; bAngVel *= 0.8f;   // at rest: sleep
+      }
+      err = wrapPi(standRoll - bAng);
+    }
+    grounded = contactNow;
+    bAng = wrapPi(bAng);
   }
 
-  // --- box physics: fall/slide inside the screen; feet stay in the box ---
+  // --- landing / free-fall bookkeeping (flail while airborne) ---
   static float airTime = 0, flailAmt = 0;
-  physVX += gravX * dt;
-  physVY += gravY * dt;
-  physX += physVX * dt;
-  physY += physVY * dt;
+  if (grounded) {
+    if (airTime > 0.25f) landBoostUntil = t0 + 450;  // landed after a fall: recover fast
+    airTime = 0;
+  } else airTime += dt;
   {
-    float downX = -sinf(bodyRoll), downY = cosf(bodyRoll);  // character's local down
-    const float mx = W * 0.5f - 3, my = H * 0.5f - 3;
-    // keep the whole body (head as well as feet) inside the box:
-    // center range shrinks by the body half-length along each axis
-    {
-      float hx = mx - 40 * fabsf(downX), hy = my - 40 * fabsf(downY);
-      if (physX > hx) physX = hx;
-      if (physX < -hx) physX = -hx;
-      if (physY > hy) physY = hy;
-      if (physY < -hy) physY = -hy;
-    }
-    float fx = physX + downX * 40, fy = physY + downY * 40; // feet point
-    bool contact = false;
-    if (fx > mx)  { physX -= (fx - mx);  if (physVX > 0) physVX = (physVX > 150) ? -physVX * 0.25f : 0; contact = true; }
-    if (fx < -mx) { physX -= (fx + mx);  if (physVX < 0) physVX = (physVX < -150) ? -physVX * 0.25f : 0; contact = true; }
-    if (fy > my)  { physY -= (fy - my);  if (physVY > 0) physVY = (physVY > 150) ? -physVY * 0.25f : 0; contact = true; }
-    if (fy < -my) { physY -= (fy + my);  if (physVY < 0) physVY = (physVY < -150) ? -physVY * 0.25f : 0; contact = true; }
-    if (contact) { physVX *= 0.85f; physVY *= 0.85f; }  // friction
-    physVX *= 0.98f; physVY *= 0.98f;                   // slight air drag
-    if (gLen < 300) { physVX *= 0.90f; physVY *= 0.90f; }  // resting nearly flat: desk friction
-    // free fall: airborne and moving -> flail (awa-awa)
-    if (contact) {
-      if (airTime > 0.25f) {  // landed after a real fall: recover NOW
-        landBoostUntil = t0 + 450;
-        if (bodyState == 1 && (int32_t)(fallenUntil - t0) > 120) fallenUntil = t0 + 120;
-      }
-      airTime = 0;
-    } else airTime += dt;
     float flailTarget = (airTime > 0.12f && (fabsf(physVX) + fabsf(physVY)) > 60) ? 1.0f : 0.0f;
     float fl = dt * (flailTarget > flailAmt ? 10 : 22); if (fl > 1) fl = 1;  // stop flailing fast on landing
     flailAmt += (flailTarget - flailAmt) * fl;
@@ -563,10 +563,10 @@ void loop() {
   float bob = sinf(t0 * 0.0011f) * 0.006f + (speaking ? sinf(t0 * 0.02f) * 0.004f : 0);
   float flailRoll = sinf(t0 * 0.050f) * 0.32f * flailAmt;        // panic wobble
   float flailYaw = sinf(t0 * 0.037f + 1.3f) * 0.5f * flailAmt;   // looking around frantically
-  render(angle + flailYaw, tilt, bob, physX, physY, bodyRoll + flailRoll, t0);
+  render(angle + flailYaw, tilt, bob, physX, physY, bAng + flailRoll, t0);
   static uint32_t logCnt = 0;
   if (imuOk && ++logCnt % 45 == 0) {
-    Serial.printf("[imu] a=(%.2f, %.2f, %.2f) pitch=%.2f pos=(%.0f, %.0f) roll=%.2f stand=%.2f st=%d\n",
-                  ax, ay, az, imuPitch, physX, physY, bodyRoll, standRoll, bodyState);
+    Serial.printf("[imu] a=(%.2f, %.2f, %.2f) pitch=%.2f pos=(%.0f, %.0f) roll=%.2f stand=%.2f gr=%d\n",
+                  ax, ay, az, imuPitch, physX, physY, bAng, standRoll, grounded ? 1 : 0);
   }
 }
