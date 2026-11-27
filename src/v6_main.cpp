@@ -468,7 +468,7 @@ void loop() {
   // Tumble only on a SUSTAINED big change (250 ms). Swinging the
   // device around made standRoll spike and tumble fired constantly,
   // leaving the character lying sideways while upright (22:34 photo).
-  if (bodyState == 0 && gLen > 800 && fabsf(diff) > 0.9f) {
+  if (bodyState == 0 && gLen > 800 && fabsf(diff) > 0.55f) {  // tumble threshold (user: 0.9 was too big)
     if (tumbleArm == 0) tumbleArm = t0;
     if (t0 - tumbleArm > 250) {
       bodyState = 1;
