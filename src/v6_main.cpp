@@ -343,11 +343,14 @@ void setup() {
 // on the floor or walls. Signs may need flipping after a hands-on
 // check.
 static constexpr float PITCH_SIGN = 1.0f;
-// StickS3 BMI270 native axes (per M5Stack docs; M5Unified applies no
-// axis fix-up for this board): +X = toward USB connector, +Y = screen
-// right, +Z = out of the screen. Upright (USB down) rest reading is
-// therefore accel ~= (-1, 0, 0). Screen gravity (x right, y down) is
-// the negated accel mapped as: gx = -ay, gy = -ax.
+// MEASURED on this device/M5Unified build (2026-11-27 22:39, user
+// holding it upright, USB down, screen facing them): accel reads
+// (0.02, 1.00, -0.01). So the frame M5.Imu.getAccel returns is
+// already board-aligned: +X = screen LEFT, +Y = device top (screen
+// up), +Z = out of the screen. (Raw BMI270 axes in the docs differ;
+// M5Unified remaps.) The accel vector points "up": its component
+// along screen-right is -ax and along screen-down is -ay, so screen
+// gravity (right, down) = (+ax, +ay) scaled.
 static float imuYaw = 0, imuPitch = 0;
 static float neutralV[3] = {0, 0, 0};
 static bool haveNeutral = false;
@@ -414,8 +417,8 @@ void loop() {
     float len = sqrtf(ax * ax + ay * ay + az * az);
     if (len > 0.5f) {
       float nx = ax / len, ny = ay / len, nz = az / len;
-      gravX = -ny * 1500.0f;  // screen right = native +Y
-      gravY = -nx * 1500.0f;  // screen down  = native +X (toward USB)
+      gravX = nx * 1500.0f;   // measured frame: gravity = (+ax, +ay) on screen
+      gravY = ny * 1500.0f;
       if (!haveNeutral) {
         neuAcc[0] += nx; neuAcc[1] += ny; neuAcc[2] += nz;
         if (++neuCnt >= 15) {
@@ -429,7 +432,7 @@ void loop() {
         // pitches the model. In-plane orientation is handled by the
         // gravity-standing roll, so yaw stays at idle.
         targetYaw = 0;
-        targetPitch = PITCH_SIGN * (atan2f(nz, -nx) - atan2f(neutralV[2], -neutralV[0]));
+        targetPitch = PITCH_SIGN * (atan2f(nz, ny) - atan2f(neutralV[2], neutralV[1]));
         if (targetPitch > 0.6f) targetPitch = 0.6f;
         if (targetPitch < -0.6f) targetPitch = -0.6f;
       }
