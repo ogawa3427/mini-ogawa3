@@ -343,14 +343,13 @@ void setup() {
 // on the floor or walls. Signs may need flipping after a hands-on
 // check.
 static constexpr float PITCH_SIGN = 1.0f;
-// MEASURED on this device/M5Unified build (2026-11-27 22:39, user
-// holding it upright, USB down, screen facing them): accel reads
-// (0.02, 1.00, -0.01). So the frame M5.Imu.getAccel returns is
-// already board-aligned: +X = screen LEFT, +Y = device top (screen
-// up), +Z = out of the screen. (Raw BMI270 axes in the docs differ;
-// M5Unified remaps.) The accel vector points "up": its component
-// along screen-right is -ax and along screen-down is -ay, so screen
-// gravity (right, down) = (+ax, +ay) scaled.
+// MEASURED on this device/M5Unified build (2026-11-27, user holding
+// known poses): upright (USB down) reads (0.02, 1.00, -0.01);
+// sideways with USB pointing world-left reads (-1.01, 0.04, -0.01).
+// So the frame M5.Imu.getAccel returns is screen-aligned:
+// +X = screen right, +Y = screen up, +Z = out of the screen.
+// (Raw BMI270 axes in the docs differ; M5Unified remaps.) The accel
+// vector points "up", so screen gravity (right, down) = (-ax, +ay).
 static float imuYaw = 0, imuPitch = 0;
 static float neutralV[3] = {0, 0, 0};
 static bool haveNeutral = false;
@@ -417,7 +416,7 @@ void loop() {
     float len = sqrtf(ax * ax + ay * ay + az * az);
     if (len > 0.5f) {
       float nx = ax / len, ny = ay / len, nz = az / len;
-      gravX = nx * 1500.0f;   // measured frame: gravity = (+ax, +ay) on screen
+      gravX = -nx * 1500.0f;  // measured frame: gravity = (-ax, +ay) on screen
       gravY = ny * 1500.0f;
       if (!haveNeutral) {
         neuAcc[0] += nx; neuAcc[1] += ny; neuAcc[2] += nz;
