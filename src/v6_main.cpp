@@ -457,8 +457,17 @@ void loop() {
   float diff = wrapPi(standRoll - bodyRoll);
   if (bodyState == 0 && fabsf(diff) > 0.9f) {
     bodyState = 1;
-    fallenRoll = bodyRoll + (diff > 0 ? 1 : -1) * (PI * 0.5f);
-    fallenUntil = t0 + 800;
+    // fall flat onto the CURRENT floor: body axis parallel to the
+    // floor (perpendicular to gravity), on the nearer side
+    if (gLen > 200) {
+      float ghx = gravX / gLen, ghy = gravY / gLen;
+      float thA = atan2f(ghy, ghx);    // up = (ghy, -ghx)  -> roll = atan2(up.x, -up.y)
+      float thB = atan2f(-ghy, -ghx);  // up = (-ghy, ghx)
+      fallenRoll = (fabsf(wrapPi(thA - bodyRoll)) < fabsf(wrapPi(thB - bodyRoll))) ? thA : thB;
+    } else {
+      fallenRoll = bodyRoll + (diff > 0 ? 1 : -1) * (PI * 0.5f);
+    }
+    fallenUntil = t0 + 600;
     Serial.println("[v6] tumble!");
   }
   float rollTarget = standRoll, rollRate = 6.0f;
@@ -468,7 +477,7 @@ void loop() {
     if ((int32_t)(t0 - fallenUntil) >= 0) bodyState = 2;
   } else if (bodyState == 2) {
     rollTarget = standRoll;
-    rollRate = 3.2f;
+    rollRate = 4.5f;
     if (fabsf(diff) < 0.05f) bodyState = 0;
   }
   float step = wrapPi(rollTarget - bodyRoll);
@@ -499,7 +508,7 @@ void loop() {
   render(angle, tilt, bob, physX, physY, bodyRoll, t0);
   static uint32_t logCnt = 0;
   if (imuOk && ++logCnt % 45 == 0) {
-    Serial.printf("[imu] a=(%.2f, %.2f, %.2f) yaw=%.2f pitch=%.2f pos=(%.0f, %.0f)\n",
-                  ax, ay, az, imuYaw, imuPitch, physX, physY);
+    Serial.printf("[imu] a=(%.2f, %.2f, %.2f) pitch=%.2f pos=(%.0f, %.0f) roll=%.2f stand=%.2f st=%d\n",
+                  ax, ay, az, imuPitch, physX, physY, bodyRoll, standRoll, bodyState);
   }
 }
