@@ -342,10 +342,12 @@ void setup() {
 // physics: the character falls/slides inside the screen and lands
 // on the floor or walls. Signs may need flipping after a hands-on
 // check.
-static constexpr float YAW_SIGN = 1.0f;
 static constexpr float PITCH_SIGN = 1.0f;
-static constexpr float GRAV_SIGN_X = -1.0f;  // screen gravity = -(accel xy) * signs
-static constexpr float GRAV_SIGN_Y = -1.0f;
+// StickS3 BMI270 native axes (per M5Stack docs; M5Unified applies no
+// axis fix-up for this board): +X = toward USB connector, +Y = screen
+// right, +Z = out of the screen. Upright (USB down) rest reading is
+// therefore accel ~= (-1, 0, 0). Screen gravity (x right, y down) is
+// the negated accel mapped as: gx = -ay, gy = -ax.
 static float imuYaw = 0, imuPitch = 0;
 static float neutralV[3] = {0, 0, 0};
 static bool haveNeutral = false;
@@ -412,8 +414,8 @@ void loop() {
     float len = sqrtf(ax * ax + ay * ay + az * az);
     if (len > 0.5f) {
       float nx = ax / len, ny = ay / len, nz = az / len;
-      gravX = GRAV_SIGN_X * nx * 1500.0f;
-      gravY = GRAV_SIGN_Y * ny * 1500.0f;
+      gravX = -ny * 1500.0f;  // screen right = native +Y
+      gravY = -nx * 1500.0f;  // screen down  = native +X (toward USB)
       if (!haveNeutral) {
         neuAcc[0] += nx; neuAcc[1] += ny; neuAcc[2] += nz;
         if (++neuCnt >= 15) {
@@ -423,12 +425,11 @@ void loop() {
           Serial.printf("[imu] neutral=(%.2f, %.2f, %.2f)\n", neutralV[0], neutralV[1], neutralV[2]);
         }
       } else {
-        targetYaw = YAW_SIGN * (atan2f(nx, sqrtf(ny * ny + nz * nz)) -
-                                atan2f(neutralV[0], sqrtf(neutralV[1] * neutralV[1] + neutralV[2] * neutralV[2])));
-        targetPitch = PITCH_SIGN * (atan2f(nz, sqrtf(nx * nx + ny * ny)) -
-                                    atan2f(neutralV[2], sqrtf(neutralV[0] * neutralV[0] + neutralV[1] * neutralV[1])));
-        if (targetYaw > 1.0f) targetYaw = 1.0f;
-        if (targetYaw < -1.0f) targetYaw = -1.0f;
+        // Facing: fore/aft tilt (rotation about the screen-right axis)
+        // pitches the model. In-plane orientation is handled by the
+        // gravity-standing roll, so yaw stays at idle.
+        targetYaw = 0;
+        targetPitch = PITCH_SIGN * (atan2f(nz, -nx) - atan2f(neutralV[2], -neutralV[0]));
         if (targetPitch > 0.6f) targetPitch = 0.6f;
         if (targetPitch < -0.6f) targetPitch = -0.6f;
       }
