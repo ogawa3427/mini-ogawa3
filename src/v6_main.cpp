@@ -459,6 +459,7 @@ void loop() {
   static float restTime = 0, frameImpact = 0;
   static uint32_t landBoostUntil = 0, stunUntil = 0, getupStart = 0;
   static bool getupActive = false;
+  static float getupBoost = 1.0f;  // grows after each failed get-up attempt
   float ctrlTorque = 0, ctrlFX = 0, ctrlFY = 0, impX = 0, impY = 0, impAng = 0;
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
   float standRoll = bAng;
@@ -492,21 +493,25 @@ void loop() {
       // the arms and roll partway, heave up while the body rises,
       // then settle into balance with a wobble.
       float gt = (t0 - getupStart) * 0.001f;
+      float gb = getupBoost;
       if (gt < 0.25f) {
-        float tq = 22000.0f * (err * 0.35f) - 3400.0f * bAngVel;
-        if (tq > 20000) tq = 20000; if (tq < -20000) tq = -20000;
+        float tq = 22000.0f * gb * (err * 0.35f) - 3400.0f * bAngVel;
+        float cap = 26000.0f * gb;
+        if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
       } else if (gt < 0.85f) {
-        float tq = 24000.0f * err - 4200.0f * bAngVel;
-        if (tq > 26000) tq = 26000; if (tq < -26000) tq = -26000;
+        float tq = 30000.0f * gb * err - 4200.0f * bAngVel;
+        float cap = 40000.0f * gb;
+        if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
-        if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 300; ctrlFY = -gravY / gLen * 300; }  // body rises as it stands
+        if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 450; ctrlFY = -gravY / gLen * 450; }  // body rises as it stands
       } else {
         float tq = 15000.0f * err - 3400.0f * bAngVel;
         if (tq > 15000) tq = 15000; if (tq < -15000) tq = -15000;
         ctrlTorque = tq;
       }
-      if (gt > 1.2f || (gt > 0.85f && fabsf(err) < 0.1f && fabsf(bAngVel) < 0.6f)) getupActive = false;
+      if (gt > 0.85f && fabsf(err) < 0.1f && fabsf(bAngVel) < 0.6f) { getupActive = false; getupBoost = 1.0f; }
+      else if (gt > 1.2f) { getupActive = false; if (fabsf(err) > 0.9f && getupBoost < 2.2f) getupBoost *= 1.35f; }
     } else if (grounded && fabsf(err) <= 0.55f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
       float tq = (15000.0f * err - 3200.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
@@ -520,8 +525,8 @@ void loop() {
       restTime += frameDt;
       if (restTime > 0.4f) {
         getupActive = true; getupStart = t0; restTime = 0;
-        impX = sinf(bAng) * 70; impY = -cosf(bAng) * 70;      // push off the surface
-        impAng = (err > 0 ? 1 : -1) * 1.2f;
+        impX = sinf(bAng) * 90; impY = -cosf(bAng) * 90;      // push off the surface
+        impAng = (err > 0 ? 1 : -1) * 2.0f;
         Serial.println("[v8] get up!");
       }
     }
