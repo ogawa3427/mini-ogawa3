@@ -449,6 +449,8 @@ void loop() {
     return a;
   };
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
+  static bool rollInit = false;
+  static uint32_t tumbleArm = 0;
   float standRoll = bodyRoll;
   // Only trust the in-plane gravity direction when it is strong.
   // Lying nearly flat (az dominant), its direction is noise and the
@@ -456,22 +458,30 @@ void loop() {
   if (gLen > 800) {
     float ghx = gravX / gLen, ghy = gravY / gLen;  // unit gravity dir (screen, y-down)
     standRoll = atan2f(-ghx, ghy);                 // character up = -gravity
+    if (!rollInit) { bodyRoll = standRoll; rollInit = true; }
+  } else {
+    standRoll = 0;  // nearly flat: ease back to screen-upright, never tumble
   }
   float diff = wrapPi(standRoll - bodyRoll);
-  if (bodyState == 0 && fabsf(diff) > 0.9f) {
-    bodyState = 1;
-    // fall flat onto the CURRENT floor: body axis parallel to the
-    // floor (perpendicular to gravity), on the nearer side
-    if (gLen > 800) {
+  // Tumble only on a SUSTAINED big change (250 ms). Swinging the
+  // device around made standRoll spike and tumble fired constantly,
+  // leaving the character lying sideways while upright (22:34 photo).
+  if (bodyState == 0 && gLen > 800 && fabsf(diff) > 0.9f) {
+    if (tumbleArm == 0) tumbleArm = t0;
+    if (t0 - tumbleArm > 250) {
+      bodyState = 1;
+      // fall flat onto the CURRENT floor: body axis parallel to the
+      // floor (perpendicular to gravity), on the nearer side
       float ghx = gravX / gLen, ghy = gravY / gLen;
       float thA = atan2f(ghy, ghx);    // up = (ghy, -ghx)  -> roll = atan2(up.x, -up.y)
       float thB = atan2f(-ghy, -ghx);  // up = (-ghy, ghx)
       fallenRoll = (fabsf(wrapPi(thA - bodyRoll)) < fabsf(wrapPi(thB - bodyRoll))) ? thA : thB;
-    } else {
-      fallenRoll = bodyRoll + (diff > 0 ? 1 : -1) * (PI * 0.5f);
+      fallenUntil = t0 + 600;
+      tumbleArm = 0;
+      Serial.println("[v6] tumble!");
     }
-    fallenUntil = t0 + 600;
-    Serial.println("[v6] tumble!");
+  } else {
+    tumbleArm = 0;
   }
   float rollTarget = standRoll, rollRate = 6.0f;
   if (bodyState == 1) {
@@ -495,8 +505,17 @@ void loop() {
   physY += physVY * dt;
   {
     float downX = -sinf(bodyRoll), downY = cosf(bodyRoll);  // character's local down
-    float fx = physX + downX * 40, fy = physY + downY * 40; // feet point
     const float mx = W * 0.5f - 3, my = H * 0.5f - 3;
+    // keep the whole body (head as well as feet) inside the box:
+    // center range shrinks by the body half-length along each axis
+    {
+      float hx = mx - 40 * fabsf(downX), hy = my - 40 * fabsf(downY);
+      if (physX > hx) physX = hx;
+      if (physX < -hx) physX = -hx;
+      if (physY > hy) physY = hy;
+      if (physY < -hy) physY = -hy;
+    }
+    float fx = physX + downX * 40, fy = physY + downY * 40; // feet point
     bool contact = false;
     if (fx > mx)  { physX -= (fx - mx);  if (physVX > 0) physVX = (physVX > 150) ? -physVX * 0.25f : 0; contact = true; }
     if (fx < -mx) { physX -= (fx + mx);  if (physVX < 0) physVX = (physVX < -150) ? -physVX * 0.25f : 0; contact = true; }
