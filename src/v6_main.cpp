@@ -88,6 +88,7 @@ static bool loadModel() {
 static M5Canvas canvas(&M5.Display);
 static int16_t* zbuf = nullptr;
 static float* proj = nullptr;  // sx, sy, zv per vertex
+static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
 
 static inline uint16_t swap565(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 
@@ -293,6 +294,26 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     drawn++;
   }
   }
+  // gravity debug gauge: circle + arrow show the physics space's
+  // "down"; a tick line marks the floor edge (user request, v8)
+  {
+    const int cx0 = 17, cy0 = 17;
+    canvas.drawCircle(cx0, cy0, 13, 0x07FF);
+    canvas.fillCircle(cx0, cy0, 1, 0x07FF);
+    if (gDbgLen > 40) {
+      float ux = gDbgX / gDbgLen, uy = gDbgY / gDbgLen;
+      int ex = cx0 + (int)(ux * 10), ey = cy0 + (int)(uy * 10);
+      canvas.drawLine(cx0, cy0, ex, ey, 0xFFE0);
+      canvas.fillCircle(ex, ey, 2, 0xFFE0);
+      if (fabsf(uy) >= fabsf(ux)) {
+        int yy = uy > 0 ? H - 2 : 1;
+        canvas.drawLine(W / 2 - 12, yy, W / 2 + 12, yy, 0x07FF);
+      } else {
+        int xx = ux > 0 ? W - 2 : 1;
+        canvas.drawLine(xx, H / 2 - 12, xx, H / 2 + 12, 0x07FF);
+      }
+    }
+  }
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
   if (++frames % 30 == 0) {
@@ -455,8 +476,10 @@ void loop() {
   };
   static float bAng = 0, bAngVel = 0;
   static bool bInit = false, grounded = false;
-  static float stuckTime = 0;
-  static uint32_t landBoostUntil = 0;
+  static float restTime = 0, frameImpact = 0;
+  static uint32_t landBoostUntil = 0, stunUntil = 0, getupUntil = 0;
+  static bool getupActive = false;
+  float ctrlTorque = 0, impX = 0, impY = 0, impAng = 0;
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
   float standRoll = bAng;
   // Only trust the in-plane gravity direction when it is strong.
@@ -467,6 +490,7 @@ void loop() {
   } else {
     standRoll = 0;  // nearly flat: balance toward screen-upright
   }
+  gDbgX = gravX; gDbgY = gravY; gDbgLen = gLen;
   {
     const float R = 17.0f, L = 22.0f;              // capsule: circle radius / axis half-length
     const float INERTIA = 600.0f;                  // mass = 1
@@ -476,24 +500,42 @@ void loop() {
     int steps = (int)(frameDt / h + 0.5f); if (steps < 1) steps = 1; if (steps > 10) steps = 10;
     bool contactNow = false;
     float err = wrapPi(standRoll - bAng);
-    float kpB = 24000.0f, kdB = 4500.0f;            // balance torque gains
-    if ((int32_t)(landBoostUntil - t0) > 0) { kpB *= 2.2f; kdB *= 1.35f; }  // recover fast after landing
-    // stuck lying flat on a surface? -> push off and heave up
-    if (grounded && fabsf(err) > 0.95f && fabsf(bAngVel) < 1.2f) stuckTime += frameDt; else stuckTime = 0;
-    bool pushOff = false;
-    if (stuckTime > 0.35f) { pushOff = true; stuckTime = -0.6f; }
+    // ---- body controller (v8): reacts to the body's situation and
+    // events with movements. The physics below knows nothing of
+    // standing or getting up; it only applies gravity, this torque
+    // and impulse, and collisions.
+    float speed = sqrtf(physVX * physVX + physVY * physVY);
+    if ((int32_t)(stunUntil - t0) > 0) {
+      ctrlTorque = 0;  // knocked silly by a hard landing
+    } else if (getupActive) {
+      float tq = 30000.0f * err - 3000.0f * bAngVel;   // heave up
+      if (tq > 42000) tq = 42000; if (tq < -42000) tq = -42000;
+      ctrlTorque = tq;
+      if ((fabsf(err) < 0.12f && fabsf(bAngVel) < 0.8f) || (int32_t)(getupUntil - t0) <= 0) getupActive = false;
+    } else if (grounded && fabsf(err) <= 0.55f) {
+      float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
+      float tq = (15000.0f * err - 2600.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
+      float cap = 13000.0f * boost;
+      if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
+      ctrlTorque = tq;
+    }
+    // lying flat and resting -> start the get-up action
+    if (!grounded || fabsf(err) <= 0.9f) restTime = 0;
+    if (!getupActive && (int32_t)(stunUntil - t0) <= 0 && grounded && fabsf(err) > 0.9f && fabsf(bAngVel) < 0.5f && speed < 30) {
+      restTime += frameDt;
+      if (restTime > 0.4f) {
+        getupActive = true; getupUntil = t0 + 900; restTime = 0;
+        impX = sinf(bAng) * 100; impY = -cosf(bAng) * 100;      // push off the surface
+        impAng = (err > 0 ? 1 : -1) * 2.6f;
+        Serial.println("[v8] get up!");
+      }
+    }
+    frameImpact = 0;
     for (int s = 0; s < steps; s++) {
       physVX += gravX * h; physVY += gravY * h;
-      if (grounded) {
-        float tq = kpB * err - kdB * bAngVel;
-        const float TQMAX = 34000.0f;
-        if (tq > TQMAX) tq = TQMAX; if (tq < -TQMAX) tq = -TQMAX;
-        bAngVel += tq / INERTIA * h;
-      }
-      if (pushOff && s == 0) {
-        float upx = sinf(bAng), upy = -cosf(bAng);
-        physVX += upx * 95; physVY += upy * 95;
-        bAngVel += (err > 0 ? 1 : -1) * 2.4f;
+      bAngVel += ctrlTorque * (grounded ? 1.0f : 0.15f) / INERTIA * h;  // in air: only a cat-like twist
+      if (s == 0 && (impX != 0 || impY != 0 || impAng != 0)) {
+        physVX += impX; physVY += impY; bAngVel += impAng;
       }
       physX += physVX * h; physY += physVY * h;
       bAng += bAngVel * h;
@@ -515,6 +557,7 @@ void loop() {
           float vpx = physVX - bAngVel * oy, vpy = physVY + bAngVel * ox;  // point velocity
           float vn = vpx * nx + vpy * ny;
           if (vn < 0) {
+            if (-vn > frameImpact) frameImpact = -vn;
             float rn = ox * ny - oy * nx;
             float eff = 1.0f + rn * rn / INERTIA;
             float e = (vn < -60) ? 0.22f : 0.0f;   // restitution on hard hits
@@ -549,7 +592,10 @@ void loop() {
   // --- landing / free-fall bookkeeping (flail while airborne) ---
   static float airTime = 0, flailAmt = 0;
   if (grounded) {
-    if (airTime > 0.25f) landBoostUntil = t0 + 450;  // landed after a fall: recover fast
+    if (airTime > 0.25f) {  // LANDED event
+      landBoostUntil = t0 + 450;
+      if (frameImpact > 260) { stunUntil = t0 + 500; Serial.println("[v8] stunned!"); }  // hard landing: brief stun
+    }
     airTime = 0;
   } else airTime += dt;
   {
