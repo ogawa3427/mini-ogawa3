@@ -49,6 +49,29 @@ static uint16_t shadeColor(uint16_t c, float s) {
   return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
+struct Pt { float x, y, z; };
+
+// Sutherland-Hodgman clip against one axis plane (z interpolated linearly).
+// Without this, off-screen vertices overflow the int32 edge functions
+// and corrupt the image (v5.1 bug: black slabs / missing regions).
+static int clipPlane(const Pt* in, int n, Pt* out, int axis, float bound, bool keepAbove) {
+  int m = 0;
+  for (int i = 0; i < n; i++) {
+    Pt cur = in[i];
+    Pt prv = in[(i + n - 1) % n];
+    float cc = axis == 0 ? cur.x : cur.y;
+    float pc = axis == 0 ? prv.x : prv.y;
+    bool curIn = keepAbove ? (cc >= bound) : (cc <= bound);
+    bool prvIn = keepAbove ? (pc >= bound) : (pc <= bound);
+    if (curIn != prvIn) {
+      float t = (bound - pc) / (cc - pc);
+      out[m++] = {prv.x + (cur.x - prv.x) * t, prv.y + (cur.y - prv.y) * t, prv.z + (cur.z - prv.z) * t};
+    }
+    if (curIn) out[m++] = cur;
+  }
+  return m;
+}
+
 // Fixed-point rasterizer. Screen coords scaled by 16 (1/16 px).
 // Front faces have negative signed area in this projection (y-down).
 static void rasterize(int32_t x0, int32_t y0, float z0,
@@ -93,8 +116,9 @@ static void rasterize(int32_t x0, int32_t y0, float z0,
     int32_t zz = zRow;
     int idx = y * W + minx;
     for (int x = minx; x <= maxx; x++, idx++) {
-      // interior: all edge functions have the same sign as area (negative here)
-      if (ee0 <= 0 && ee1 <= 0 && ee2 <= 0) {
+      // interior test: edge functions are >= 0 inside for this edge
+      // definition (verified by off-device simulation: <= 0 covers 0 px)
+      if (ee0 >= 0 && ee1 >= 0 && ee2 >= 0) {
         int16_t z = (int16_t)(zz >> 8);
         if (z < zbuf[idx]) {
           zbuf[idx] = z;
@@ -172,12 +196,23 @@ static void render(float angle, float bob, uint32_t t0) {
     float diff = nxr * lx + ny * ly + nzr * lz;
     if (diff < 0) diff = 0;
     // toon bands with contrast
-    float s = diff < 0.25f ? 0.42f : (diff < 0.6f ? 0.72f : 1.0f);
+    float s = diff < 0.25f ? 0.55f : (diff < 0.6f ? 0.82f : 1.0f);
     if (nzr < 0.2f) s *= 0.85f;  // silhouette darkening
-    rasterize((int32_t)lrintf(ax * 16), (int32_t)lrintf(ay * 16), az,
-              (int32_t)lrintf(bx * 16), (int32_t)lrintf(by * 16), bz,
-              (int32_t)lrintf(cx * 16), (int32_t)lrintf(cyy * 16), cz,
-              shadeColor(col, s));
+    uint16_t shaded = shadeColor(col, s);
+    // clip to screen, then fan-triangulate
+    Pt b1[10] = {{ax, ay, az}, {bx, by, bz}, {cx, cyy, cz}};
+    Pt b2[10];
+    int n = 3;
+    n = clipPlane(b1, n, b2, 0, 0.0f, true);
+    n = clipPlane(b2, n, b1, 0, (float)(W - 1), false);
+    n = clipPlane(b1, n, b2, 1, 0.0f, true);
+    n = clipPlane(b2, n, b1, 1, (float)(H - 1), false);
+    for (int k = 1; k + 1 < n; k++) {
+      rasterize((int32_t)lrintf(b1[0].x * 16), (int32_t)lrintf(b1[0].y * 16), b1[0].z,
+                (int32_t)lrintf(b1[k].x * 16), (int32_t)lrintf(b1[k].y * 16), b1[k].z,
+                (int32_t)lrintf(b1[k + 1].x * 16), (int32_t)lrintf(b1[k + 1].y * 16), b1[k + 1].z,
+                shaded);
+    }
     drawn++;
   }
   canvas.pushSprite(0, 0);

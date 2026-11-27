@@ -22,6 +22,7 @@ import numpy as np
 SRC = sys.argv[1] if len(sys.argv) > 1 else "ogawa_c20.glb"
 OUT_BIN = sys.argv[2] if len(sys.argv) > 2 else "model_c20.mdl"
 OUT_H = sys.argv[3] if len(sys.argv) > 3 else "model_c20.h"
+CELL = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0  # vertex-clustering cell size (0 = off)
 
 
 def load_glb(path):
@@ -111,6 +112,36 @@ def main():
                 tris.append((base + a, base + b, base + c, color,
                              int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl))
     V = np.array(verts)
+    if CELL > 0:
+        # Vertex-clustering decimation: merge verts sharing a grid cell
+        # (representative = centroid), drop degenerate tris, recompute normals.
+        lo0 = V.min(axis=0)
+        keys = np.floor((V - lo0) / CELL).astype(np.int64)
+        key_t = [tuple(k) for k in keys]
+        clusters = {}
+        for i, k in enumerate(key_t):
+            clusters.setdefault(k, []).append(i)
+        remap = np.zeros(len(V), dtype=np.int64)
+        new_verts = []
+        for k, members in clusters.items():
+            remap[members] = len(new_verts)
+            new_verts.append(V[members].mean(axis=0))
+        V = np.array(new_verts)
+        NV = np.array(V)
+        new_tris = []
+        for (a, b, c, color, _nx, _ny, _nz, dbl) in tris:
+            a, b, c = remap[a], remap[b], remap[c]
+            if a == b or b == c or a == c:
+                continue
+            nrm = np.cross(NV[b] - NV[a], NV[c] - NV[a])
+            ln = np.linalg.norm(nrm)
+            if ln < 1e-9:
+                continue
+            nrm = nrm / ln
+            new_tris.append((a, b, c, color,
+                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl))
+        print(f"decimation cell={CELL}: verts {len(remap)} -> {len(V)}, tris {len(tris)} -> {len(new_tris)}")
+        tris = new_tris
     lo, hi = V.min(axis=0), V.max(axis=0)
     center = (lo + hi) / 2
     scale = (hi - lo).max() / 2.0
