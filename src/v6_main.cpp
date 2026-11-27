@@ -450,7 +450,10 @@ void loop() {
   };
   float gLen = sqrtf(gravX * gravX + gravY * gravY);
   float standRoll = bodyRoll;
-  if (gLen > 200) {
+  // Only trust the in-plane gravity direction when it is strong.
+  // Lying nearly flat (az dominant), its direction is noise and the
+  // character snapped to +-90 deg in a corner (bug seen 22:31).
+  if (gLen > 800) {
     float ghx = gravX / gLen, ghy = gravY / gLen;  // unit gravity dir (screen, y-down)
     standRoll = atan2f(-ghx, ghy);                 // character up = -gravity
   }
@@ -459,7 +462,7 @@ void loop() {
     bodyState = 1;
     // fall flat onto the CURRENT floor: body axis parallel to the
     // floor (perpendicular to gravity), on the nearer side
-    if (gLen > 200) {
+    if (gLen > 800) {
       float ghx = gravX / gLen, ghy = gravY / gLen;
       float thA = atan2f(ghy, ghx);    // up = (ghy, -ghx)  -> roll = atan2(up.x, -up.y)
       float thB = atan2f(-ghy, -ghx);  // up = (-ghy, ghx)
@@ -483,6 +486,7 @@ void loop() {
   float step = wrapPi(rollTarget - bodyRoll);
   float maxStep = rollRate * dt;
   bodyRoll += (step > maxStep) ? maxStep : (step < -maxStep) ? -maxStep : step;
+  bodyRoll = wrapPi(bodyRoll);
 
   // --- box physics: fall/slide inside the screen; feet stay in the box ---
   physVX += gravX * dt;
@@ -500,6 +504,7 @@ void loop() {
     if (fy < -my) { physY -= (fy + my);  if (physVY < 0) physVY = (physVY < -150) ? -physVY * 0.25f : 0; contact = true; }
     if (contact) { physVX *= 0.85f; physVY *= 0.85f; }  // friction
     physVX *= 0.98f; physVY *= 0.98f;                   // slight air drag
+    if (gLen < 300) { physVX *= 0.90f; physVY *= 0.90f; }  // resting nearly flat: desk friction
   }
 
   float angle = imuYaw * 0.6f + sinf(t0 * 0.00035f) * 0.05f;
