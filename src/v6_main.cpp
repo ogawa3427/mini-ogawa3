@@ -491,6 +491,7 @@ void loop() {
   // under 1 so it overshoots and settles like a person regaining
   // balance, and getting up starts with a push off the floor.
   static float bodyAngVel = 0;
+  static uint32_t landBoostUntil = 0;
   float rollTarget = standRoll;
   float kp = 40.0f, kd = 7.5f;              // standing balance
   if (bodyState == 1) {
@@ -506,6 +507,9 @@ void loop() {
     kp = 26.0f; kd = 5.2f;                  // getting up: effortful, overshoots
     if (fabsf(diff) < 0.05f && fabsf(bodyAngVel) < 0.4f) bodyState = 0;
   }
+  // just after a landing, snap back to standing quickly (user:
+  // the return was too slow)
+  if (bodyState != 1 && (int32_t)(landBoostUntil - t0) > 0) { kp *= 2.4f; kd *= 1.35f; }
   {
     float err = wrapPi(rollTarget - bodyRoll);
     bodyAngVel += (kp * err - kd * bodyAngVel) * dt;
@@ -542,9 +546,15 @@ void loop() {
     physVX *= 0.98f; physVY *= 0.98f;                   // slight air drag
     if (gLen < 300) { physVX *= 0.90f; physVY *= 0.90f; }  // resting nearly flat: desk friction
     // free fall: airborne and moving -> flail (awa-awa)
-    if (contact) airTime = 0; else airTime += dt;
+    if (contact) {
+      if (airTime > 0.25f) {  // landed after a real fall: recover NOW
+        landBoostUntil = t0 + 450;
+        if (bodyState == 1 && (int32_t)(fallenUntil - t0) > 120) fallenUntil = t0 + 120;
+      }
+      airTime = 0;
+    } else airTime += dt;
     float flailTarget = (airTime > 0.12f && (fabsf(physVX) + fabsf(physVY)) > 60) ? 1.0f : 0.0f;
-    float fl = dt * 10; if (fl > 1) fl = 1;
+    float fl = dt * (flailTarget > flailAmt ? 10 : 22); if (fl > 1) fl = 1;  // stop flailing fast on landing
     flailAmt += (flailTarget - flailAmt) * fl;
   }
 
