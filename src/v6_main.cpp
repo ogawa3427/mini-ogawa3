@@ -514,10 +514,19 @@ void loop() {
       else if (gt > 1.2f) { getupActive = false; if (fabsf(err) > 0.9f && getupBoost < 2.2f) getupBoost *= 1.35f; }
     } else if (grounded && fabsf(err) <= 0.55f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
-      float tq = (15000.0f * err - 3200.0f * bAngVel) * boost;   // balance reflex (weak: can be overpowered)
-      float cap = 13000.0f * boost;
+      // inverted-pendulum balance, lightly (user suggestion): gains
+      // matched to the pendulum natural frequency sqrt(g/support)
+      // ~5.2 rad/s with damping ratio ~0.7 -> soft but stable.
+      float tq = INERTIA * (43.0f * err - 9.4f * bAngVel) * boost;
+      float cap = 16000.0f * boost;
       if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
       ctrlTorque = tq;
+      // shift the COM back over the feet (the pendulum's "step")
+      if (gLen > 100) {
+        float ghx = gravX / gLen, ghy = gravY / gLen;
+        float s = 420.0f * sinf(err) * boost;
+        ctrlFX = ghy * s; ctrlFY = -ghx * s;
+      }
     }
     // lying flat and resting -> start the get-up action
     if (!grounded || fabsf(err) <= 0.9f) restTime = 0;
