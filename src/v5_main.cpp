@@ -17,13 +17,13 @@ struct Model {
   float center[3];
   float invScale;
   const int16_t* verts;
-  const uint8_t* tris;  // 12B: u16 i0,i1,i2, u16 color, i8 n[3], u8 flags(bit0=doubleSided)
+  const uint8_t* tris;  // 14B: u16 i0,i1,i2, u16 color, i8 n[3], u8 flags(bit0=doubleSided), u8 alpha, u8 pad
 };
 static Model gModel;
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
-  if (memcmp(p, "MDL1", 4) != 0) return false;
+  if (memcmp(p, "MDL2", 4) != 0) return false;
   memcpy(&gModel.nv, p + 4, 4);
   memcpy(&gModel.nt, p + 8, 4);
   memcpy(gModel.center, p + 12, 12);
@@ -31,6 +31,7 @@ static bool loadModel() {
   gModel.verts = (const int16_t*)(p + 28);
   gModel.tris = p + 28 + gModel.nv * 6;
   return true;
+  // tri stride is 14 bytes (see struct comment)
 }
 
 static M5Canvas canvas(&M5.Display);
@@ -76,7 +77,7 @@ static int clipPlane(const Pt* in, int n, Pt* out, int axis, float bound, bool k
 // Front faces have negative signed area in this projection (y-down).
 static void rasterize(int32_t x0, int32_t y0, float z0,
                       int32_t x1, int32_t y1, float z1,
-                      int32_t x2, int32_t y2, float z2, uint16_t color) {
+                      int32_t x2, int32_t y2, float z2, uint16_t color, int alpha) {
   int minx = (int)((std::min(std::min(x0, x1), x2)) >> 4);
   int maxx = (int)((std::max(std::max(x0, x1), x2)) >> 4);
   int miny = (int)((std::min(std::min(y0, y1), y2)) >> 4);
@@ -111,6 +112,8 @@ static void rasterize(int32_t x0, int32_t y0, float z0,
 
   uint16_t* fb = (uint16_t*)canvas.getBuffer();
   uint16_t pix = swap565(color);
+  const bool blend = alpha < 250;
+  const int sr = (color >> 11) & 31, sg = (color >> 5) & 63, sb = color & 31;
   for (int y = miny; y <= maxy; y++) {
     int32_t ee0 = e0, ee1 = e1, ee2 = e2;
     int32_t zz = zRow;
@@ -121,8 +124,18 @@ static void rasterize(int32_t x0, int32_t y0, float z0,
       if (ee0 >= 0 && ee1 >= 0 && ee2 >= 0) {
         int16_t z = (int16_t)(zz >> 8);
         if (z < zbuf[idx]) {
-          zbuf[idx] = z;
-          fb[idx] = pix;
+          if (!blend) {
+            zbuf[idx] = z;
+            fb[idx] = pix;
+          } else {
+            // transparent: blend over what's already drawn, no z-write
+            uint16_t dst = swap565(fb[idx]);
+            int ia = 255 - alpha;
+            int r = (sr * alpha + ((dst >> 11) & 31) * ia) / 255;
+            int g = (sg * alpha + ((dst >> 5) & 63) * ia) / 255;
+            int b = (sb * alpha + (dst & 31) * ia) / 255;
+            fb[idx] = swap565((uint16_t)((r << 11) | (g << 5) | b));
+          }
         }
       }
       ee0 += e0dx; ee1 += e1dx; ee2 += e2dx;
@@ -133,7 +146,7 @@ static void rasterize(int32_t x0, int32_t y0, float z0,
   }
 }
 
-static void render(float angle, float bob, uint32_t t0) {
+static void render(float angle, float tilt, float bob, uint32_t t0) {
   uint16_t* fb = (uint16_t*)canvas.getBuffer();
   // background: vertical gradient (dark blue)
   for (int y = 0; y < H; y++) {
@@ -148,9 +161,9 @@ static void render(float angle, float bob, uint32_t t0) {
   memset(zbuf, 0x7F, W * H * 2);
 
   float cy = cosf(angle), sy = sinf(angle);
-  float tilt = 0.08f, ct = cosf(tilt), st = sinf(tilt);
-  const float tx = gModel.center[0], ty = gModel.center[1] + 0.163f, tz = gModel.center[2];
-  const float dist = 1.082f;
+  float ct = cosf(tilt), st = sinf(tilt);
+  const float tx = gModel.center[0], ty = gModel.center[1], tz = gModel.center[2];
+  const float dist = 1.78f;  // full-body framing (matches denno-office reference)
   const float f = 447.9f;
   const float inv = gModel.invScale;
 
@@ -171,8 +184,11 @@ static void render(float angle, float bob, uint32_t t0) {
 
   const float lx = 0.35f, ly = 0.75f, lz = 0.55f;
   uint32_t drawn = 0, culled = 0;
+  for (int pass = 0; pass < 2; pass++) {  // pass 0: opaque, pass 1: transparent (blend, no z-write)
   for (uint32_t i = 0; i < gModel.nt; i++) {
-    const uint8_t* t = gModel.tris + i * 12;
+    const uint8_t* t = gModel.tris + i * 14;
+    int alpha = t[12];
+    if ((pass == 0) != (alpha >= 250)) continue;
     uint16_t i0, i1, i2, col;
     memcpy(&i0, t + 0, 2);
     memcpy(&i1, t + 2, 2);
@@ -193,11 +209,13 @@ static void render(float angle, float bob, uint32_t t0) {
     float nx = (int8_t)t[8] / 127.0f, ny = (int8_t)t[9] / 127.0f, nz = (int8_t)t[10] / 127.0f;
     float nxr = nx * cy + nz * sy;
     float nzr = -nx * sy + nz * cy;
-    float diff = nxr * lx + ny * ly + nzr * lz;
+    float nyr = ny * ct - nzr * st;
+    float nzf = nzr * ct + ny * st;
+    float diff = nxr * lx + nyr * ly + nzf * lz;
     if (diff < 0) diff = 0;
-    // toon bands with contrast
-    float s = diff < 0.25f ? 0.55f : (diff < 0.6f ? 0.82f : 1.0f);
-    if (nzr < 0.2f) s *= 0.85f;  // silhouette darkening
+    // bright, flat-leaning bands (reference look is pale flat color)
+    float s = diff < 0.25f ? 0.78f : (diff < 0.6f ? 0.9f : 1.0f);
+    if (nzf < 0.2f) s *= 0.92f;  // silhouette darkening
     uint16_t shaded = shadeColor(col, s);
     // clip to screen, then fan-triangulate
     Pt b1[10] = {{ax, ay, az}, {bx, by, bz}, {cx, cyy, cz}};
@@ -211,9 +229,10 @@ static void render(float angle, float bob, uint32_t t0) {
       rasterize((int32_t)lrintf(b1[0].x * 16), (int32_t)lrintf(b1[0].y * 16), b1[0].z,
                 (int32_t)lrintf(b1[k].x * 16), (int32_t)lrintf(b1[k].y * 16), b1[k].z,
                 (int32_t)lrintf(b1[k + 1].x * 16), (int32_t)lrintf(b1[k + 1].y * 16), b1[k + 1].z,
-                shaded);
+                shaded, alpha);
     }
     drawn++;
+  }
   }
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
@@ -248,9 +267,55 @@ void setup() {
   Serial.printf("[v5] buffers ready (zbuf: %s)\n", zbuf ? "ok" : "FAILED");
 }
 
+// IMU tilt control: lean the device left/right -> model yaws,
+// tilt it fore/aft -> model pitches. Neutral pose is captured at
+// boot (average of the first reads). Signs may need flipping after
+// a hands-on check.
+static constexpr float YAW_SIGN = 1.0f;
+static constexpr float PITCH_SIGN = 1.0f;
+static float imuYaw = 0, imuPitch = 0;
+static float neutralV[3] = {0, 0, 0};
+static bool haveNeutral = false;
+
 void loop() {
   uint32_t t0 = millis();
-  float angle = sinf(t0 * 0.00035f) * 0.45f;
+  float ax, ay, az;
+  float targetYaw = 0, targetPitch = 0;
+  bool imuOk = M5.Imu.getAccel(&ax, &ay, &az);
+  if (imuOk) {
+    float len = sqrtf(ax * ax + ay * ay + az * az);
+    if (len > 0.5f) {
+      float nx = ax / len, ny = ay / len, nz = az / len;
+      if (!haveNeutral) {
+        static float acc[3] = {0, 0, 0};
+        static int cnt = 0;
+        acc[0] += nx; acc[1] += ny; acc[2] += nz;
+        if (++cnt >= 15) {
+          float l2 = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+          neutralV[0] = acc[0] / l2; neutralV[1] = acc[1] / l2; neutralV[2] = acc[2] / l2;
+          haveNeutral = true;
+          Serial.printf("[imu] neutral=(%.2f, %.2f, %.2f)\n", neutralV[0], neutralV[1], neutralV[2]);
+        }
+      } else {
+        targetYaw = YAW_SIGN * (atan2f(nx, sqrtf(ny * ny + nz * nz)) -
+                                atan2f(neutralV[0], sqrtf(neutralV[1] * neutralV[1] + neutralV[2] * neutralV[2])));
+        targetPitch = PITCH_SIGN * (atan2f(nz, sqrtf(nx * nx + ny * ny)) -
+                                    atan2f(neutralV[2], sqrtf(neutralV[0] * neutralV[0] + neutralV[1] * neutralV[1])));
+        if (targetYaw > 1.0f) targetYaw = 1.0f;
+        if (targetYaw < -1.0f) targetYaw = -1.0f;
+        if (targetPitch > 0.6f) targetPitch = 0.6f;
+        if (targetPitch < -0.6f) targetPitch = -0.6f;
+      }
+    }
+  }
+  imuYaw += (targetYaw - imuYaw) * 0.22f;
+  imuPitch += (targetPitch - imuPitch) * 0.22f;
+  float angle = imuYaw + sinf(t0 * 0.00035f) * 0.05f;
+  float tilt = 0.08f + imuPitch;
   float bob = sinf(t0 * 0.0011f) * 0.006f;
-  render(angle, bob, t0);
+  render(angle, tilt, bob, t0);
+  static uint32_t logCnt = 0;
+  if (imuOk && ++logCnt % 45 == 0) {
+    Serial.printf("[imu] a=(%.2f, %.2f, %.2f) yaw=%.2f pitch=%.2f\n", ax, ay, az, imuYaw, imuPitch);
+  }
 }

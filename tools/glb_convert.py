@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""ogawa_c20.glb -> compact device model (MDL1) for the StickS3 scratch 3D engine.
+"""ogawa_c20.glb -> compact device model (MDL2) for the StickS3 scratch 3D engine.
 
 - Bakes scene-graph world transforms into vertices (engine v1 uses one model matrix).
 - Positions quantized to int16 against the model bbox.
 - Per-face: RGB565 color (material baseColorFactor, linear -> sRGB) + int8 flat normal.
 
 MDL1 layout (little endian):
-  char[4] magic "MDL1"
+  char[4] magic "MDL2"
   u32 vert_count, u32 tri_count
   f32 center[3], f32 inv_scale   (world = center + q * inv_scale)
   verts:  i16 x,y,z * vert_count
-  tris:   u16 i0,i1,i2, u16 color565, i8 nx,ny,nz, u8 pad  * tri_count
+  tris:   u16 i0,i1,i2, u16 color565, i8 nx,ny,nz, u8 flags, u8 alpha, u8 pad  * tri_count
 """
 import json
 import math
@@ -104,13 +104,14 @@ def main():
             rgba = mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
             r8, g8, b8 = (max(0, min(255, round(srgb(c) * 255))) for c in rgba[:3])
             color = ((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3)
+            alpha8 = int(round(rgba[3] * 255)) if len(rgba) > 3 else 255
             P = np.array(pos)
             for a, b, c in idx.reshape(-1, 3):
                 nrm = np.cross(P[b] - P[a], P[c] - P[a])
                 ln = np.linalg.norm(nrm)
                 nrm = nrm / ln if ln > 0 else np.array([0.0, 0.0, 1.0])
                 tris.append((base + a, base + b, base + c, color,
-                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl))
+                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl, alpha8))
     V = np.array(verts)
     if CELL > 0:
         # Vertex-clustering decimation: merge verts sharing a grid cell
@@ -129,7 +130,7 @@ def main():
         V = np.array(new_verts)
         NV = np.array(V)
         new_tris = []
-        for (a, b, c, color, _nx, _ny, _nz, dbl) in tris:
+        for (a, b, c, color, _nx, _ny, _nz, dbl, alpha8) in tris:
             a, b, c = remap[a], remap[b], remap[c]
             if a == b or b == c or a == c:
                 continue
@@ -139,7 +140,7 @@ def main():
                 continue
             nrm = nrm / ln
             new_tris.append((a, b, c, color,
-                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl))
+                             int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl, alpha8))
         print(f"decimation cell={CELL}: verts {len(remap)} -> {len(V)}, tris {len(tris)} -> {len(new_tris)}")
         tris = new_tris
     lo, hi = V.min(axis=0), V.max(axis=0)
@@ -148,13 +149,13 @@ def main():
     q = np.round((V - center) / scale * 32767).astype(np.int16)
 
     with open(OUT_BIN, "wb") as f:
-        f.write(b"MDL1")
+        f.write(b"MDL2")
         f.write(struct.pack("<II", len(q), len(tris)))
         f.write(struct.pack("<3f", *center))
         f.write(struct.pack("<f", scale / 32767.0))
         f.write(q.astype("<i2").tobytes())
         for t in tris:
-            f.write(struct.pack("<3H H 3b B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]))
+            f.write(struct.pack("<3H H 3b B B B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], 0))
 
     raw = open(OUT_BIN, "rb").read()
     with open(OUT_H, "w") as f:
