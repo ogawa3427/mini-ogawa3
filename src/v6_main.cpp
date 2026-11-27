@@ -485,20 +485,34 @@ void loop() {
   } else {
     tumbleArm = 0;
   }
-  float rollTarget = standRoll, rollRate = 6.0f;
+  // --- body motion: the roll belongs to a physical body with
+  // inertia, not a servo (user's model: a little human living in the
+  // screen). A spring pulls it toward the target pose; damping is
+  // under 1 so it overshoots and settles like a person regaining
+  // balance, and getting up starts with a push off the floor.
+  static float bodyAngVel = 0;
+  float rollTarget = standRoll;
+  float kp = 40.0f, kd = 7.5f;              // standing balance
   if (bodyState == 1) {
     rollTarget = fallenRoll;
-    rollRate = 11.0f;
-    if ((int32_t)(t0 - fallenUntil) >= 0) bodyState = 2;
+    kp = 90.0f; kd = 9.0f;                  // falling: fast
+    if ((int32_t)(t0 - fallenUntil) >= 0) {
+      bodyState = 2;
+      float upx = sinf(bodyRoll), upy = -cosf(bodyRoll);
+      physVX += upx * 55; physVY += upy * 55;  // push off the floor
+      bodyAngVel = -((wrapPi(standRoll - bodyRoll) > 0) ? 1 : -1) * 1.1f;  // wind-up
+    }
   } else if (bodyState == 2) {
-    rollTarget = standRoll;
-    rollRate = 4.5f;
-    if (fabsf(diff) < 0.05f) bodyState = 0;
+    kp = 26.0f; kd = 5.2f;                  // getting up: effortful, overshoots
+    if (fabsf(diff) < 0.05f && fabsf(bodyAngVel) < 0.4f) bodyState = 0;
   }
-  float step = wrapPi(rollTarget - bodyRoll);
-  float maxStep = rollRate * dt;
-  bodyRoll += (step > maxStep) ? maxStep : (step < -maxStep) ? -maxStep : step;
-  bodyRoll = wrapPi(bodyRoll);
+  {
+    float err = wrapPi(rollTarget - bodyRoll);
+    bodyAngVel += (kp * err - kd * bodyAngVel) * dt;
+    bodyRoll = wrapPi(bodyRoll + bodyAngVel * dt);
+    // slamming into the fallen pose rebounds a little
+    if (bodyState == 1 && fabsf(err) < 0.06f && fabsf(bodyAngVel) > 1.2f) bodyAngVel *= -0.25f;
+  }
 
   // --- box physics: fall/slide inside the screen; feet stay in the box ---
   physVX += gravX * dt;
