@@ -21,3 +21,10 @@ void* M5Canvas::getBuffer() {
   if (!gFbPtr) gFbPtr = (uint16_t*)calloc(135 * 240, 2);
   return gFbPtr;
 }
+
+bool FakeBtn::wasPressed() {
+  static int fired = 0;
+  uint32_t n = millis();
+  if ((fired == 0 && n > 33000) || (fired == 1 && n > 49000)) { fired++; return true; }
+  return false;
+}

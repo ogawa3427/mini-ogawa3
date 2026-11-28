@@ -133,16 +133,12 @@ static void buildWorld() {
   J(J_ANKR, shinR, footR, 8, 54, 700000, 24000, -0.7, 0.7);
 }
 
+static float bodyComX();
+
 // Balance controller, ported from body_sim.py stand_targets().
 static void standControl() {
   float th = wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b));
-  float m = 0, cx = 0;
-  for (auto& p : gParts) {
-    float pm = (float)cpBodyGetMass(p.b);
-    m += pm;
-    cx += (float)cpBodyGetPosition(p.b).x * pm;
-  }
-  cx /= m;
+  float cx = bodyComX();
   float sup = (float)(cpBodyGetPosition(gParts[P_FOOTL].b).x +
                       cpBodyGetPosition(gParts[P_FOOTR].b).x) / 2;
   float e = cx - sup;
@@ -157,6 +153,152 @@ static void standControl() {
   gJoints[J_ELR].target = 0.15f;
   gJoints[J_ANKL].target = -(th + rel(gJoints[J_HIPL]) + rel(gJoints[J_KNEEL]));
   gJoints[J_ANKR].target = -(th + rel(gJoints[J_HIPR]) + rel(gJoints[J_KNEER]));
+}
+
+
+// ---------------- get-up (ported from body_sim.py trial 2) ----------------
+// Staged: tuck/push keyframes + roll-assist torque -> step each foot
+// to a fixed spot under the COM -> rise with IK legs as struts +
+// strong root torque -> stand control catches at |tilt| < 0.30.
+static int gMode = 0;  // 0 = stand, 1 = get-up
+static uint32_t gModeMs = 0, gDownMs = 0;
+static float gRootTau = 0;
+static float gPlantX[2] = {0, 0}, gTargetX[2] = {0, 0}, gFromX[2] = {0, 0};
+static bool gPlanted = false, gFromSet[2] = {false, false};
+static int gGetupFails = 0;
+
+static void setStiff(int j, float k, float d) {
+  cpDampedRotarySpringSetStiffness(gJoints[j].spring, k);
+  cpDampedRotarySpringSetDamping(gJoints[j].spring, d);
+}
+static void stiffStand() {
+  setStiff(J_HIPL, 900000, 30000); setStiff(J_HIPR, 900000, 30000);
+  setStiff(J_KNEEL, 900000, 30000); setStiff(J_KNEER, 900000, 30000);
+  setStiff(J_ANKL, 700000, 24000); setStiff(J_ANKR, 700000, 24000);
+  setStiff(J_SHL, 90000, 4500); setStiff(J_SHR, 90000, 4500);
+  setStiff(J_ELL, 70000, 3500); setStiff(J_ELR, 70000, 3500);
+}
+static void stiffGetupA() {
+  setStiff(J_HIPL, 6000000, 90000); setStiff(J_HIPR, 6000000, 90000);
+  setStiff(J_KNEEL, 2000000, 60000); setStiff(J_KNEER, 2000000, 60000);
+  setStiff(J_ANKL, 1500000, 24000); setStiff(J_ANKR, 1500000, 24000);
+  setStiff(J_SHL, 400000, 4500); setStiff(J_SHR, 400000, 4500);
+  setStiff(J_ELL, 300000, 3500); setStiff(J_ELR, 300000, 3500);
+}
+static void stiffGetupB() {
+  setStiff(J_HIPL, 4000000, 120000); setStiff(J_HIPR, 4000000, 120000);
+  setStiff(J_KNEEL, 3500000, 100000); setStiff(J_KNEER, 3500000, 100000);
+  setStiff(J_ANKL, 2500000, 80000); setStiff(J_ANKR, 2500000, 80000);
+}
+// pose order: neck, shL, shR, elL, elR, hipL, hipR, kneeL, kneeR, ankL, ankR
+static const float GU_FLAT[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const float GU_TUCK[11] = {0.3f, 0.3f, 0.3f, -0.3f, -0.3f, -1.9f, -1.9f, 2.0f, 2.0f, 0.4f, 0.4f};
+static const float GU_PUSH[11] = {0.3f, 1.6f, 1.6f, -0.15f, -0.15f, -1.9f, -1.9f, 2.0f, 2.0f, 0.4f, 0.4f};
+static const float GU_KNEEL[11] = {0.2f, 0.4f, 0.4f, -0.3f, -0.3f, -1.55f, -1.55f, 2.0f, 2.0f, 0.5f, 0.5f};
+static const int GU_JMAP[11] = {J_NECK, J_SHL, J_SHR, J_ELL, J_ELR, J_HIPL, J_HIPR, J_KNEEL, J_KNEER, J_ANKL, J_ANKR};
+
+static float bodyComX() {
+  float m = 0, cx = 0;
+  for (auto& p : gParts) {
+    float pm = (float)cpBodyGetMass(p.b);
+    m += pm;
+    cx += (float)cpBodyGetPosition(p.b).x * pm;
+  }
+  return cx / m;
+}
+
+static void legIK(int side, float tx, float ty) {  // side 0=L, 1=R
+  cpBody* torso = gParts[P_TORSO].b;
+  float T = wrapA((float)cpBodyGetAngle(torso));
+  cpVect hp = cpBodyLocalToWorld(torso, cpv(side == 0 ? -8 : 8, 27));
+  float vx = tx - (float)hp.x, vy = ty - (float)hp.y;
+  float c = cosf(T), sn = sinf(T);
+  float px = vx * c + vy * sn, py = -vx * sn + vy * c;
+  float d = hypotf(px, py);
+  d = fmaxf(12.0f, fminf(54.0f, d));
+  float phi = atan2f(-px, py);
+  float ac = fmaxf(-1.0f, fminf(1.0f, d / 54.0f));
+  float alpha = acosf(ac);
+  float hip = phi - alpha, knee = 2 * alpha;
+  gJoints[side == 0 ? J_HIPL : J_HIPR].target = hip;
+  gJoints[side == 0 ? J_KNEEL : J_KNEER].target = knee;
+  gJoints[side == 0 ? J_ANKL : J_ANKR].target = -(T + hip + knee);
+}
+
+static void getupControl(float t) {
+  cpBody* torso = gParts[P_TORSO].b;
+  float th = wrapA((float)cpBodyGetAngle(torso));
+  float w = (float)cpBodyGetAngularVelocity(torso);
+  gRootTau = 0;
+  if (t < 2.6f) {
+    const float* p0 = GU_FLAT;
+    const float* p1 = GU_TUCK;
+    float t0 = 0, t1 = 0.9f;
+    if (t >= 0.9f && t < 1.8f) { p0 = GU_TUCK; p1 = GU_PUSH; t0 = 0.9f; t1 = 1.8f; }
+    if (t >= 1.8f) { p0 = GU_PUSH; p1 = GU_KNEEL; t0 = 1.8f; t1 = 2.6f; }
+    float k = (t - t0) / (t1 - t0);
+    for (int i = 0; i < 11; i++) gJoints[GU_JMAP[i]].target = p0[i] + (p1[i] - p0[i]) * k;
+    if (t >= 0.9f) {
+      float tau = -(250000.0f * th + 40000.0f * w);
+      gRootTau = fmaxf(-400000.0f, fminf(400000.0f, tau));
+    }
+    return;
+  }
+  if (!gPlanted) {
+    float comx = bodyComX();
+    gTargetX[0] = comx - 4;
+    gTargetX[1] = comx + 12;
+    gPlantX[0] = (float)cpBodyGetPosition(gParts[P_FOOTL].b).x;
+    gPlantX[1] = (float)cpBodyGetPosition(gParts[P_FOOTR].b).x;
+    gFromSet[0] = gFromSet[1] = false;
+    gPlanted = true;
+    stiffGetupB();
+  }
+  if (fabsf(th) < 0.30f && t > 3.4f) {  // caught: back to standing
+    gMode = 0;
+    stiffStand();
+    gGetupFails = 0;
+    Serial.println("[v10] getup caught");
+    return;
+  }
+  for (int side = 0; side < 2; side++) {
+    float s0 = side == 0 ? 2.6f : 3.0f, s1 = side == 0 ? 3.0f : 3.4f;
+    if (t < s0) {
+      legIK(side, gPlantX[side], 466.0f);
+    } else if (t < s1) {
+      if (!gFromSet[side]) {
+        gFromX[side] = (float)cpBodyGetPosition(side == 0 ? gParts[P_FOOTL].b : gParts[P_FOOTR].b).x;
+        gFromSet[side] = true;
+      }
+      float p = (t - s0) / (s1 - s0);
+      float sm = p * p * (3 - 2 * p);
+      float x = gFromX[side] + (gTargetX[side] - gFromX[side]) * sm;
+      legIK(side, x, 466.0f - 14.0f * sinf((float)M_PI * p));
+    } else {
+      legIK(side, gTargetX[side], 466.0f);
+    }
+  }
+  if (th < -0.35f) {
+    gJoints[J_SHL].target = 1.2f; gJoints[J_SHR].target = 0.4f;
+    gJoints[J_ELL].target = -0.1f; gJoints[J_ELR].target = -0.3f;
+    gJoints[J_NECK].target = 0.2f;
+  } else {
+    gJoints[J_SHL].target = 0.1f; gJoints[J_SHR].target = 0.1f;
+    gJoints[J_ELL].target = 0.15f; gJoints[J_ELR].target = 0.15f;
+    gJoints[J_NECK].target = -th * 0.5f;
+  }
+  float K = t > 3.4f ? 700000.0f : 250000.0f;
+  float cap = t > 3.4f ? 800000.0f : 400000.0f;
+  float tau = -(K * th + 60000.0f * w);
+  gRootTau = fmaxf(-cap, fminf(cap, tau));
+}
+
+static void enterGetup(uint32_t now) {
+  gMode = 1;
+  gModeMs = now;
+  gPlanted = false;
+  stiffGetupA();
+  Serial.println("[v10] getup start");
 }
 
 static cpVect gGrav = cpv(0, GRAV);
@@ -419,12 +561,36 @@ void loop() {
 
   otaLoop();
   updateGravity();
-  standControl();
+  float tiltNow = fabsf(wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
+  float wNow = fabsf((float)cpBodyGetAngularVelocity(gParts[P_TORSO].b));
+  if (gMode == 0) {
+    standControl();
+    if (tiltNow > 1.0f && wNow < 0.6f) {
+      if (!gDownMs) gDownMs = now;
+      if (now - gDownMs > 500) { enterGetup(now); gDownMs = 0; }
+    } else gDownMs = 0;
+    // last-resort safety net if the body stays down for very long
+    if (tiltNow > 1.25f) {
+      if (!fallMs) fallMs = now;
+      if (now - fallMs > 25000) { buildWorld(); fallMs = 0; Serial.println("[v10] respawn (safety)"); }
+    } else fallMs = 0;
+  } else {
+    float t = (now - gModeMs) / 1000.0f;
+    getupControl(t);
+    if (gMode == 1 && t > 10.0f) {  // failed attempt
+      gGetupFails++;
+      if (gGetupFails >= 2) { buildWorld(); gMode = 0; stiffStand(); gGetupFails = 0; Serial.println("[v10] getup failed x2, respawn"); }
+      else { enterGetup(now); Serial.println("[v10] getup retry"); }
+    }
+  }
   for (auto& j : gJoints)
     cpDampedRotarySpringSetRestAngle(j.spring, -(j.target));
   int steps = (int)(frame / DT);
   if (steps > 48) steps = 48;
-  for (int i = 0; i < steps; i++) cpSpaceStep(gSpace, DT);
+  for (int i = 0; i < steps; i++) {
+    if (gMode == 1 && gRootTau != 0) cpBodySetTorque(gParts[P_TORSO].b, gRootTau);
+    cpSpaceStep(gSpace, DT);
+  }
   {
     cpVect tp = cpBodyGetPosition(gParts[P_TORSO].b);
     if (!isfinite(tp.x) || !isfinite(tp.y)) {
@@ -434,15 +600,13 @@ void loop() {
     }
   }
 
-  // temporary safety net while the get-up is unported: respawn if the
-  // body stays fallen (BtnA also respawns).
-  float tilt = fabsf(wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
-  if (tilt > 1.25f) {
-    if (!fallMs) fallMs = now;
-    if (now - fallMs > 1200) { buildWorld(); fallMs = 0; Serial.println("[v10] respawn"); }
-  } else fallMs = 0;
   M5.update();
-  if (M5.BtnA.wasPressed()) { buildWorld(); Serial.println("[v10] respawn (BtnA)"); }
+  if (M5.BtnA.wasPressed() && gMode == 0) {  // poke: tip the body over
+    static int pokeDir = 1;
+    pokeDir = -pokeDir;
+    cpBodyApplyImpulseAtLocalPoint(gParts[P_TORSO].b, cpv(2600.0 * pokeDir, -300), cpv(0, -24));
+    Serial.printf("[v10] poke dir=%d\n", pokeDir);
+  }
 
   render();
   if (now - logMs > 1000) {

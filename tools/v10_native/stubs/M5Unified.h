@@ -11,7 +11,7 @@ struct FakeSerial {
   void printf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); fflush(stdout); }
 };
 extern FakeSerial Serial;
-struct FakeBtn { bool wasPressed() { return false; } };
+struct FakeBtn { bool wasPressed(); };
 struct FakeImu { bool getAccel(float* x, float* y, float* z); };
 struct FakeDisplay { void setRotation(int) {} };
 struct M5Class {
