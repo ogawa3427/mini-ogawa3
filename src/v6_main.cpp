@@ -711,21 +711,26 @@ void loop() {
           px += nx * pen; py += ny * pen;
           float vpx = physVX - bAngVel * oy, vpy = physVY + bAngVel * ox;  // point velocity
           float vn = vpx * nx + vpy * ny;
+          float j = 0;
           if (vn < 0) {
             if (-vn > frameImpact) frameImpact = -vn;
             float rn = ox * ny - oy * nx;
             float eff = 1.0f + rn * rn / INERTIA;
             float e = (vn < -60) ? 0.22f : 0.0f;   // restitution on hard hits
-            float j = -(1 + e) * vn / eff;
+            j = -(1 + e) * vn / eff;
             physVX += j * nx; physVY += j * ny;
             bAngVel += (ox * (j * ny) - oy * (j * nx)) / INERTIA;
-            float tx = -ny, ty = nx;               // friction along the wall
+          }
+          {  // friction: ANY penetrating contact grips (used to run only
+             // on impact substeps, with a clamp tied to that substep's
+             // tiny normal impulse -> the feet skated and it toppled)
+            float tx = -ny, ty = nx;
             float vpx2 = physVX - bAngVel * oy, vpy2 = physVY + bAngVel * ox;
             float vt = vpx2 * tx + vpy2 * ty;
             float rt = ox * ty - oy * tx;
             float effT = 1.0f + rt * rt / INERTIA;
-            float jt = -vt * 0.55f / effT;
-            float jmax = 0.8f * j;
+            float jt = -vt * 0.9f / effT;
+            float jmax = 1.6f * (j > 10.0f ? j : 10.0f);
             if (jt > jmax) jt = jmax; if (jt < -jmax) jt = -jmax;
             physVX += jt * tx; physVY += jt * ty;
             bAngVel += (ox * (jt * ty) - oy * (jt * tx)) / INERTIA;
