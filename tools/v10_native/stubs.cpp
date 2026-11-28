@@ -15,3 +15,9 @@ void otaSetup() {}
 void otaLoop() {}
 void otaClearWifi() {}
 const char* otaStatusText() { return "native"; }
+
+uint16_t* gFbPtr = nullptr;
+void* M5Canvas::getBuffer() {
+  if (!gFbPtr) gFbPtr = (uint16_t*)calloc(135 * 240, 2);
+  return gFbPtr;
+}

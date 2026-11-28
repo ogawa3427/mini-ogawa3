@@ -12,8 +12,12 @@
 // skeleton rendering + OTA. Get-up and gestures are ported next.
 #include <M5Unified.h>
 #include <math.h>
+#include <string.h>
+#include <stdlib.h>
+#include <esp_heap_caps.h>
 #include <chipmunk/chipmunk.h>
 #include "ota_net.h"
+#include "model_c20_mdl6.h"
 
 static const float WW = 270.0f, WH = 480.0f;   // world (sim scale)
 static const float RS = 0.5f;                  // render scale
@@ -189,7 +193,192 @@ static void drawPart(const Part& p) {
   canvas.fillTriangle((int)xs[0], (int)ys[0], (int)xs[2], (int)ys[2], (int)xs[3], (int)ys[3], p.color);
 }
 
+
+// ---------------- MDL6 mesh skinning (paper-doll) ----------------
+// Each vertex follows its segment's Chipmunk part rigidly. Anchors
+// and per-region scales were calibrated in tools/skin_check.py
+// (hip line splits the scale: 144 px/unit above, 208.8 below).
+static const int RW = 135, RH = 240;
+static int16_t* zbuf = nullptr;
+static uint32_t gNv = 0, gNt = 0;
+static const int16_t* gVerts = nullptr;
+static const uint8_t* gTris = nullptr;
+static const uint8_t* gSeg = nullptr;
+static float gInvScale = 1.0f;
+static uint16_t* gTriColor = nullptr;  // pre-shaded (nz is z-rot invariant)
+static int16_t* gScrX = nullptr;       // per-vertex screen coords x16
+static int16_t* gScrY = nullptr;
+static float* gScrZ = nullptr;
+static bool gMeshOk = false;
+
+struct Anchor { float x, y, ppu; };
+static const Anchor ANCH[12] = {
+  {0.000f, 0.0275f, 144.0f}, {0.000f, 0.326f, 144.0f},
+  {-0.132f, 0.083f, 144.0f}, {0.132f, 0.083f, 144.0f},
+  {-0.132f, -0.0975f, 144.0f}, {0.132f, -0.0975f, 144.0f},
+  {-0.038f, -0.227f, 208.8f}, {0.038f, -0.227f, 208.8f},
+  {-0.038f, -0.356f, 208.8f}, {0.038f, -0.356f, 208.8f},
+  {-0.038f, -0.428f, 208.8f}, {0.038f, -0.428f, 208.8f},
+};
+
+static inline uint16_t swap565(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
+
+static bool loadModel6() {
+  const uint8_t* p = kModelC20Mdl6;
+  if (memcmp(p, "MDL6", 4) != 0) return false;
+  memcpy(&gNv, p + 4, 4);
+  memcpy(&gNt, p + 8, 4);
+  memcpy(&gInvScale, p + 24, 4);
+  gVerts = (const int16_t*)(p + 28);
+  gTris = p + 28 + gNv * 6;
+  gSeg = gTris + gNt * 14 + gNv * 3;
+  gTriColor = (uint16_t*)malloc(gNt * 2);
+  gScrX = (int16_t*)malloc(gNv * 2);
+  gScrY = (int16_t*)malloc(gNv * 2);
+  gScrZ = (float*)malloc(gNv * 4);
+  if (!gTriColor || !gScrX || !gScrY || !gScrZ) return false;
+  for (uint32_t t = 0; t < gNt; t++) {
+    const uint8_t* r = gTris + t * 14;
+    uint16_t col;
+    memcpy(&col, r + 6, 2);
+    int nz = (int8_t)r[10];
+    float b = 0.78f + 0.22f * (nz / 127.0f);
+    if (b < 0.55f) b = 0.55f;
+    if (b > 1.0f) b = 1.0f;
+    int rr = (int)(((col >> 11) & 31) * b), gg = (int)(((col >> 5) & 63) * b), bb = (int)((col & 31) * b);
+    gTriColor[t] = (uint16_t)((rr << 11) | (gg << 5) | bb);
+  }
+  return true;
+}
+
+// Fixed-point edge-function rasterizer (from the v6 engine).
+static void rasterize(int32_t x0, int32_t y0, float z0,
+                      int32_t x1, int32_t y1, float z1,
+                      int32_t x2, int32_t y2, float z2, uint16_t color, int alpha) {
+  int minx = (int)((std::min(std::min(x0, x1), x2)) >> 4);
+  int maxx = (int)((std::max(std::max(x0, x1), x2)) >> 4);
+  int miny = (int)((std::min(std::min(y0, y1), y2)) >> 4);
+  int maxy = (int)((std::max(std::max(y0, y1), y2)) >> 4);
+  if (minx < 0) minx = 0;
+  if (miny < 0) miny = 0;
+  if (maxx > RW - 1) maxx = RW - 1;
+  if (maxy > RH - 1) maxy = RH - 1;
+  if (minx > maxx || miny > maxy) return;
+  int32_t px = minx * 16 + 8, py = miny * 16 + 8;
+  int32_t e0 = (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1);
+  int32_t e1 = (px - x2) * (y0 - y2) - (py - y2) * (x0 - x2);
+  int32_t e2 = (px - x0) * (y1 - y0) - (py - y0) * (x1 - x0);
+  int32_t e0dx = (y2 - y1) * 16, e0dy = -(x2 - x1) * 16;
+  int32_t e1dx = (y0 - y2) * 16, e1dy = -(x0 - x2) * 16;
+  int32_t e2dx = (y1 - y0) * 16, e2dy = -(x1 - x0) * 16;
+  float fx0 = x0 / 16.0f, fy0 = y0 / 16.0f, fx1 = x1 / 16.0f, fy1 = y1 / 16.0f;
+  float fx2 = x2 / 16.0f, fy2 = y2 / 16.0f;
+  float a2 = (fx1 - fx0) * (fy2 - fy0) - (fy1 - fy0) * (fx2 - fx0);
+  if (a2 == 0) return;
+  float dzdx = ((z1 - z0) * (fy2 - fy0) - (z2 - z0) * (fy1 - fy0)) / a2;
+  float dzdy = ((z2 - z0) * (fx1 - fx0) - (z1 - z0) * (fx2 - fx0)) / a2;
+  int32_t zStepX = (int32_t)(dzdx * 8000.0f * 256.0f);
+  int32_t zStepY = (int32_t)(dzdy * 8000.0f * 256.0f);
+  int32_t zRow = (int32_t)((z0 + dzdx * (minx + 0.5f - fx0) + dzdy * (miny + 0.5f - fy0)) * 8000.0f * 256.0f);
+  uint16_t* fb = (uint16_t*)canvas.getBuffer();
+  uint16_t pix = swap565(color);
+  const bool blend = alpha < 250;
+  const int sr = (color >> 11) & 31, sg = (color >> 5) & 63, sb = color & 31;
+  for (int y = miny; y <= maxy; y++) {
+    int32_t ee0 = e0, ee1 = e1, ee2 = e2;
+    int32_t zz = zRow;
+    int idx = y * RW + minx;
+    for (int x = minx; x <= maxx; x++, idx++) {
+      if (ee0 >= 0 && ee1 >= 0 && ee2 >= 0) {
+        int16_t z = (int16_t)(zz >> 8);
+        if (z < zbuf[idx]) {
+          if (!blend) {
+            zbuf[idx] = z;
+            fb[idx] = pix;
+          } else {
+            uint16_t dst = swap565(fb[idx]);
+            int ia = 255 - alpha;
+            int r = (sr * alpha + ((dst >> 11) & 31) * ia) / 255;
+            int g = (sg * alpha + ((dst >> 5) & 63) * ia) / 255;
+            int b = (sb * alpha + (dst & 31) * ia) / 255;
+            fb[idx] = swap565((uint16_t)((r << 11) | (g << 5) | b));
+          }
+        }
+      }
+      ee0 += e0dx; ee1 += e1dx; ee2 += e2dx;
+      zz += zStepX;
+    }
+    e0 += e0dy; e1 += e1dy; e2 += e2dy;
+    zRow += zStepY;
+  }
+}
+
+static void renderMesh() {
+  uint16_t* fb = (uint16_t*)canvas.getBuffer();
+  for (int y = 0; y < RH; y++) {
+    int t = y * 255 / (RH - 1);
+    int r = (0x1C + (0x30 - 0x1C) * t / 255) >> 3;
+    int g = (0x26 + (0x3A - 0x26) * t / 255) >> 2;
+    int b = (0x47 + (0x63 - 0x47) * t / 255) >> 3;
+    uint16_t bg = swap565((uint16_t)((r << 11) | (g << 5) | b));
+    uint16_t* row = fb + y * RW;
+    uint32_t bg32 = (uint32_t)bg | ((uint32_t)bg << 16);
+    uint32_t* row32 = (uint32_t*)row;
+    for (int x = 0; x < RW / 2; x++) row32[x] = bg32;
+    row[RW - 1] = bg;
+  }
+  memset(zbuf, 0x7F, RW * RH * 2);
+  // per-part transforms
+  float pcos[12], psin[12], ppx[12], ppy[12];
+  for (int i = 0; i < 12; i++) {
+    cpVect pos = cpBodyGetPosition(gParts[i].b);
+    float a = (float)cpBodyGetAngle(gParts[i].b);
+    pcos[i] = cosf(a); psin[i] = sinf(a);
+    ppx[i] = (float)pos.x; ppy[i] = (float)pos.y;
+  }
+  for (uint32_t i = 0; i < gNv; i++) {
+    int sg = gSeg[i];
+    const Anchor& an = ANCH[sg];
+    float vx = gVerts[i * 3 + 0] * gInvScale;
+    float vy = gVerts[i * 3 + 1] * gInvScale;
+    float vz = gVerts[i * 3 + 2] * gInvScale;
+    float lx = (vx - an.x) * an.ppu;
+    float ly = -(vy - an.y) * an.ppu;
+    float wx = ppx[sg] + lx * pcos[sg] - ly * psin[sg];
+    float wy = ppy[sg] + lx * psin[sg] + ly * pcos[sg];
+    gScrX[i] = (int16_t)(wx * RS * 16);
+    gScrY[i] = (int16_t)(wy * RS * 16);
+    gScrZ[i] = -(vz * 8.0f);  // depth in model units, scaled to fit the int16 z-buffer
+  }
+  static uint32_t tlist[2048];
+  int tn = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    uint32_t lim = pass == 0 ? gNt : (uint32_t)tn;
+    for (uint32_t li = 0; li < lim; li++) {
+      uint32_t t = pass == 0 ? li : tlist[li];
+      const uint8_t* r = gTris + t * 14;
+      int alpha = r[12];
+      if (pass == 0 && alpha < 250) { if (tn < 2048) tlist[tn++] = t; continue; }
+      uint16_t i0, i1, i2;
+      memcpy(&i0, r, 2); memcpy(&i1, r + 2, 2); memcpy(&i2, r + 4, 2);
+      rasterize(gScrX[i0], gScrY[i0], gScrZ[i0], gScrX[i1], gScrY[i1], gScrZ[i1],
+                gScrX[i2], gScrY[i2], gScrZ[i2], gTriColor[t], alpha);
+    }
+  }
+}
+
 static void render() {
+  if (gMeshOk) {
+    renderMesh();
+    canvas.setTextSize(1);
+    canvas.setTextColor(TFT_WHITE);
+    canvas.setCursor(2, 2);
+    canvas.print(otaStatusText());
+    canvas.setCursor(2, 12);
+    canvas.printf("v10 tilt %.2f", wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
+    canvas.pushSprite(0, 0);
+    return;
+  }
   canvas.fillScreen(canvas.color565(28, 36, 64));
   static const int order[12] = {P_FOOTL, P_FOOTR, P_SHINL, P_SHINR, P_THIGHL, P_THIGHR,
                                 P_FARML, P_FARMR, P_UARML, P_UARMR, P_TORSO, P_HEAD};
@@ -207,7 +396,12 @@ void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Display.setRotation(0);
+  canvas.setPsram(false);
   canvas.createSprite(135, 240);
+  zbuf = (int16_t*)heap_caps_malloc(RW * RH * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!zbuf) zbuf = (int16_t*)ps_malloc(RW * RH * 2);
+  gMeshOk = zbuf && loadModel6();
+  Serial.printf("[v10] mesh %s (nv=%u nt=%u)\n", gMeshOk ? "ok" : "FAILED", gNv, gNt);
   Serial.begin(115200);
   otaSetup();
   buildWorld();

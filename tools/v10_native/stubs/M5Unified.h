@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
+#include <algorithm>
 struct FakeSerial {
   void begin(int) {}
   void println(const char* s) { printf("%s\n", s); fflush(stdout); }
@@ -21,6 +22,7 @@ struct M5Class {
   void update() {}
 };
 extern M5Class M5;
+extern uint16_t* gFbPtr;
 class M5Canvas {
 public:
   M5Canvas(void*) {}
@@ -35,6 +37,8 @@ public:
   void print(const char*) {}
   void printf(const char*, ...) {}
   void pushSprite(int, int) {}
+  void setPsram(bool) {}
+  void* getBuffer();
 };
 #define TFT_WHITE 0xFFFF
 uint32_t millis();
