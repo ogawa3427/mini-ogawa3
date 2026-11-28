@@ -43,7 +43,14 @@ static void speakTask(void*) {
   }
 }
 
+#ifdef VOICE_DEFAULT_OFF
+static bool gVoiceOn = false;   // silent build: voice off until "voice:on"
+#else
+static bool gVoiceOn = true;
+#endif
+
 static void queueSpeak(const char* text) {
+  if (!gVoiceOn) return;
   if (!sayQueue) return;
   SayItem item;
   strncpy(item.text, text, sizeof(item.text) - 1);
@@ -366,6 +373,12 @@ static int cmdLen = 0;
 static void handleCommand(char* line) {
   if (strncmp(line, "say:", 4) == 0) {
     queueSpeak(line + 4);
+  } else if (strncmp(line, "voice:on", 8) == 0) {
+    gVoiceOn = true;
+    Serial.println("[v6] voice on");
+  } else if (strncmp(line, "voice:off", 9) == 0) {
+    gVoiceOn = false;
+    Serial.println("[v6] voice off");
   } else if (strncmp(line, "neutral", 7) == 0) {
     neutralRequested = true;
     Serial.println("[v6] neutral recapture requested");
