@@ -139,7 +139,9 @@ def main():
         # Vertex-clustering decimation: merge verts sharing a grid cell
         # (representative = centroid), drop degenerate tris, recompute normals.
         lo0 = V.min(axis=0)
-        keys = np.floor((V - lo0) / CELL).astype(np.int64)
+        # non-uniform: keep the head/face region fine, cluster the body coarser
+        cellv = np.where(V[:, 1] > 0.49, CELL, CELL * 1.75)
+        keys = np.floor((V - lo0) / cellv[:, None]).astype(np.int64)
         key_t = [tuple(k) for k in keys]
         clusters = {}
         for i, k in enumerate(key_t):

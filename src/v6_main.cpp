@@ -259,6 +259,7 @@ static void rasterize(int32_t x0, int32_t y0, float z0,
 }
 
 static void render(float angle, float tilt, float bob, float offX, float offY, float roll, uint32_t t0) {
+  uint32_t us0 = micros(), usV = 0, usT = 0;
   uint16_t* fb = (uint16_t*)canvas.getBuffer();
   // background: vertical gradient (dark blue)
   for (int y = 0; y < H; y++) {
@@ -268,7 +269,14 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     int b = (0x47 + (0x63 - 0x47) * t / 255) >> 3;
     uint16_t bg = swap565((uint16_t)((r << 11) | (g << 5) | b));
     uint16_t* row = fb + y * W;
-    for (int x = 0; x < W; x++) row[x] = bg;
+    if (((uintptr_t)fb & 3) == 0) {  // two pixels per store
+      uint32_t bg32 = (uint32_t)bg | ((uint32_t)bg << 16);
+      uint32_t* row32 = (uint32_t*)row;
+      for (int x = 0; x < W / 2; x++) row32[x] = bg32;
+      row[W - 1] = bg;
+    } else {
+      for (int x = 0; x < W; x++) row[x] = bg;
+    }
   }
   memset(zbuf, 0x7F, W * H * 2);
 
@@ -344,13 +352,18 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     proj[i * 3 + 2] = zv;
   }
 
+  usV = micros();
   const float lx = 0.35f, ly = 0.75f, lz = 0.55f;
   uint32_t drawn = 0, culled = 0;
+  static uint32_t tlist[2048];
+  int tn = 0;
   for (int pass = 0; pass < 2; pass++) {  // pass 0: opaque, pass 1: transparent (blend, no z-write)
-  for (uint32_t i = 0; i < gModel.nt; i++) {
+  uint32_t lim = pass == 0 ? gModel.nt : (uint32_t)tn;
+  for (uint32_t li = 0; li < lim; li++) {
+    uint32_t i = pass == 0 ? li : tlist[li];
     const uint8_t* t = gModel.tris + i * 14;
     int alpha = t[12];
-    if ((pass == 0) != (alpha >= 250)) continue;
+    if (pass == 0 && alpha < 250) { if (tn < 2048) tlist[tn++] = i; continue; }
     uint16_t i0, i1, i2, col;
     memcpy(&i0, t + 0, 2);
     memcpy(&i1, t + 2, 2);
@@ -379,28 +392,40 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     float s = diff < 0.25f ? 0.78f : (diff < 0.6f ? 0.9f : 1.0f);
     if (nzf < 0.2f) s *= 0.92f;  // silhouette darkening
     uint16_t shaded = shadeColor(col, s);
-    // clip to screen, then fan-triangulate
-    Pt b1[10] = {{ax, ay, az}, {bx, by, bz}, {cx, cyy, cz}};
-    Pt b2[10];
-    int n = 3;
-    n = clipPlane(b1, n, b2, 0, 0.0f, true);
-    n = clipPlane(b2, n, b1, 0, (float)(W - 1), false);
-    n = clipPlane(b1, n, b2, 1, 0.0f, true);
-    n = clipPlane(b2, n, b1, 1, (float)(H - 1), false);
-    for (int k = 1; k + 1 < n; k++) {
-      rasterize((int32_t)lrintf(b1[0].x * 16), (int32_t)lrintf(b1[0].y * 16), b1[0].z,
-                (int32_t)lrintf(b1[k].x * 16), (int32_t)lrintf(b1[k].y * 16), b1[k].z,
-                (int32_t)lrintf(b1[k + 1].x * 16), (int32_t)lrintf(b1[k + 1].y * 16), b1[k + 1].z,
+    bool inside = ax >= 0 && ax < W && bx >= 0 && bx < W && cx >= 0 && cx < W &&
+                  ay >= 0 && ay < H && by >= 0 && by < H && cyy >= 0 && cyy < H;
+    if (inside) {  // fast path: no clipping needed (the common case)
+      rasterize((int32_t)lrintf(ax * 16), (int32_t)lrintf(ay * 16), az,
+                (int32_t)lrintf(bx * 16), (int32_t)lrintf(by * 16), bz,
+                (int32_t)lrintf(cx * 16), (int32_t)lrintf(cyy * 16), cz,
                 shaded, alpha);
+    } else {
+      // clip to screen, then fan-triangulate
+      Pt b1[10] = {{ax, ay, az}, {bx, by, bz}, {cx, cyy, cz}};
+      Pt b2[10];
+      int n = 3;
+      n = clipPlane(b1, n, b2, 0, 0.0f, true);
+      n = clipPlane(b2, n, b1, 0, (float)(W - 1), false);
+      n = clipPlane(b1, n, b2, 1, 0.0f, true);
+      n = clipPlane(b2, n, b1, 1, (float)(H - 1), false);
+      for (int k = 1; k + 1 < n; k++) {
+        rasterize((int32_t)lrintf(b1[0].x * 16), (int32_t)lrintf(b1[0].y * 16), b1[0].z,
+                  (int32_t)lrintf(b1[k].x * 16), (int32_t)lrintf(b1[k].y * 16), b1[k].z,
+                  (int32_t)lrintf(b1[k + 1].x * 16), (int32_t)lrintf(b1[k + 1].y * 16), b1[k + 1].z,
+                  shaded, alpha);
+      }
     }
     drawn++;
   }
   }
+  usT = micros();
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
   if (++frames % 30 == 0) {
-    Serial.printf("[v6] frame %lu ms, drawn %lu, culled %lu\n",
-                  (unsigned long)(millis() - t0), (unsigned long)drawn, (unsigned long)culled);
+    Serial.printf("[v6] frame %lu ms, drawn %lu, culled %lu | prep+vert %lu, tris %lu, push %lu (us)\n",
+                  (unsigned long)(millis() - t0), (unsigned long)drawn, (unsigned long)culled,
+                  (unsigned long)(usV - us0), (unsigned long)(usT - usV),
+                  (unsigned long)(micros() - usT));
   }
 }
 
