@@ -169,6 +169,8 @@ static void updateGravity() {
 static void drawPart(const Part& p) {
   cpVect pos = cpBodyGetPosition(p.b);
   float a = (float)cpBodyGetAngle(p.b);
+  if (!isfinite(pos.x) || !isfinite(pos.y) || !isfinite(a)) return;
+  if (pos.x < -500 || pos.x > WW + 500 || pos.y < -500 || pos.y > WH + 500) return;
   float x = (float)pos.x * RS, y = (float)pos.y * RS;
   if (p.circle) {
     canvas.fillCircle((int)x, (int)y, (int)(p.r * RS), p.color);
@@ -209,6 +211,7 @@ void setup() {
   Serial.begin(115200);
   otaSetup();
   buildWorld();
+  otaLoop();
   Serial.println("[v10] articulated body up");
 }
 
@@ -220,6 +223,7 @@ void loop() {
   if (frame > 0.1f) frame = 0.1f;
   if (frame <= 0) frame = 0.001f;
 
+  otaLoop();
   updateGravity();
   standControl();
   for (auto& j : gJoints)
@@ -227,6 +231,14 @@ void loop() {
   int steps = (int)(frame / DT);
   if (steps > 48) steps = 48;
   for (int i = 0; i < steps; i++) cpSpaceStep(gSpace, DT);
+  {
+    cpVect tp = cpBodyGetPosition(gParts[P_TORSO].b);
+    if (!isfinite(tp.x) || !isfinite(tp.y)) {
+      Serial.println("[v10] physics NaN, rebuilding");
+      buildWorld();
+      return;
+    }
+  }
 
   // temporary safety net while the get-up is unported: respawn if the
   // body stays fallen (BtnA also respawns).
@@ -239,7 +251,6 @@ void loop() {
   if (M5.BtnA.wasPressed()) { buildWorld(); Serial.println("[v10] respawn (BtnA)"); }
 
   render();
-  otaLoop();
   if (now - logMs > 1000) {
     logMs = now;
     Serial.printf("[v10] tilt %.3f grav %.0f,%.0f\n", wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)),
