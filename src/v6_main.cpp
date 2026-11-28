@@ -683,7 +683,7 @@ void loop() {
       if (!ok) { bhvState = 0; nextActionAt = 0; Serial.println("[bhv] abort -> idle"); }
     }
     if (bhvState == 0) {
-      if (t0 > lookAt) { lookAt = t0 + 1800 + (rand() % 2200); lookYaw = ((rand() % 90) - 45) * 0.01f; }
+      if (t0 > lookAt) { lookAt = t0 + 1800 + (rand() % 2200); lookYaw = ((rand() % 44) - 22) * 0.01f; }
       bhvHeadYaw = lookYaw;
       if (!nextActionAt && calmSince) nextActionAt = t0 + 5000 + (rand() % 4000);
       if (calm && nextActionAt && t0 > nextActionAt) {
@@ -718,11 +718,11 @@ void loop() {
       }
     } else if (bhvState == 2) {
       float et = (t0 - bhvStateAt) * 0.001f;
-      if (et < 1.2f) { bhvHeadPitch = -0.16f; exSquash = -0.045f; }  // stretch up
-      else if (et < 3.6f) { float p = (et - 1.2f) / 0.8f; exBob = -0.030f * (0.5f - 0.5f * cosf(p * 6.28318f)); bhvHeadPitch = 0.10f; }  // squats x3
-      else if (et < 5.6f) { float p = (et - 3.6f) * 3.14159f; bhvHeadYaw = sinf(p) * 0.5f; bhvHeadRoll = sinf(p - 1.5708f) * 0.16f; }  // neck rolls
+      if (et < 1.2f) { bhvHeadPitch = -0.10f; exSquash = -0.045f; }  // stretch up
+      else if (et < 3.6f) { float p = (et - 1.2f) / 0.8f; exBob = -0.030f * (0.5f - 0.5f * cosf(p * 6.28318f)); bhvHeadPitch = 0.07f; }  // squats x3
+      else if (et < 5.6f) { float p = (et - 3.6f) * 3.14159f; bhvHeadYaw = sinf(p) * 0.28f; bhvHeadRoll = sinf(p - 1.5708f) * 0.10f; }  // neck rolls
       else if (et < 7.6f) { float p = (et - 5.6f) / 0.36f; exBob = fabsf(sinf(p * 3.14159f)) * 0.010f; exRoll = sinf(p * 3.14159f) * 0.045f; }  // marching
-      else if (et < 9.0f) { bhvHeadPitch = -0.07f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
+      else if (et < 9.0f) { bhvHeadPitch = -0.05f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
       else { bhvState = 0; nextActionAt = t0 + 5000 + (rand() % 5000); Serial.println("[bhv] done -> idle"); }
     }
   }
@@ -733,7 +733,7 @@ void loop() {
     if (airTime > 0.25f) {  // LANDED event
       landBoostUntil = t0 + 450;
       squashV += frameImpact * 0.0011f;    // body squash on impact
-      headPitchV += frameImpact * 0.0030f; // head nod on impact
+      headPitchV += frameImpact * 0.0016f; // head nod on impact
       if (frameImpact > 260) { stunUntil = t0 + 500; Serial.println("[v8] stunned!"); }  // hard landing: brief stun
     }
     airTime = 0;
@@ -745,15 +745,18 @@ void loop() {
   }
 
   {  // head + squash springs (secondary motion)
-    float hRollT = bhvHeadRoll - bAngVel * 0.20f;  // head lags body rotation
+    float hRollT = bhvHeadRoll - bAngVel * 0.08f;  // head lags body rotation (gentle)
     float hYawT = bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
-    headRollV += (110 * (hRollT - headRollS) - 15 * headRollV) * dt;
-    headYawV += (90 * (hYawT - headYawS) - 13 * headYawV) * dt;
-    headPitchV += (110 * (bhvHeadPitch - headPitchS) - 15 * headPitchV) * dt;
+    headRollV += (80 * (hRollT - headRollS) - 13 * headRollV) * dt;
+    headYawV += (70 * (hYawT - headYawS) - 11 * headYawV) * dt;
+    headPitchV += (80 * (bhvHeadPitch - headPitchS) - 13 * headPitchV) * dt;
     headRollS += headRollV * dt; headYawS += headYawV * dt; headPitchS += headPitchV * dt;
     squashV += (260 * (exSquash - squashS) - 22 * squashV) * dt;
     squashS += squashV * dt;
-    gHeadRoll = headRollS; gHeadYaw = headYawS; gHeadPitch = headPitchS;
+    // hard clamp: the head never bends more than ~20 degrees
+    gHeadRoll = headRollS < -0.35f ? -0.35f : (headRollS > 0.35f ? 0.35f : headRollS);
+    gHeadYaw = headYawS < -0.38f ? -0.38f : (headYawS > 0.38f ? 0.38f : headYawS);
+    gHeadPitch = headPitchS < -0.30f ? -0.30f : (headPitchS > 0.35f ? 0.35f : headPitchS);
     gSquash = squashS < -0.08f ? -0.08f : (squashS > 0.22f ? 0.22f : squashS);
   }
 
