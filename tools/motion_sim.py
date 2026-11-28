@@ -22,11 +22,12 @@ SH_X, SH_Y = 0.115, 0.10
 # ---------- model ----------
 ARM_W = None  # baked weights from MDL3+, if present
 LEG_W = None  # baked weights from MDL4, if present
+KNEE_W = None  # baked weights from MDL5, if present
 
 def load(path):
-    global ARM_W, LEG_W
+    global ARM_W, LEG_W, KNEE_W
     d = open(path, 'rb').read()
-    assert d[:4] in (b'MDL2', b'MDL3', b'MDL4')
+    assert d[:4] in (b'MDL2', b'MDL3', b'MDL4', b'MDL5')
     nv, nt = struct.unpack('<II', d[4:12])
     inv, = struct.unpack('<f', d[24:28])
     verts = np.frombuffer(d[28:28 + nv * 6], dtype='<i2').astype(np.float32).reshape(nv, 3) * inv
@@ -37,12 +38,15 @@ def load(path):
         i0, i1, i2, col = struct.unpack('<HHHH', t[:8])
         n = np.array([np.int8(t[8]), np.int8(t[9]), np.int8(t[10])], dtype=np.float32) / 127.0
         tris.append((i0, i1, i2, col, n, t[11] & 1, t[12]))
-    if d[:4] in (b'MDL3', b'MDL4'):
+    if d[:4] in (b'MDL3', b'MDL4', b'MDL5'):
         off = base + nt * 14
         ARM_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
-    if d[:4] == b'MDL4':
+    if d[:4] in (b'MDL4', b'MDL5'):
         off = base + nt * 14 + nv
         LEG_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
+    if d[:4] == b'MDL5':
+        off = base + nt * 14 + 2 * nv
+        KNEE_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
     return verts, tris
 
 def weights(verts):
@@ -61,12 +65,12 @@ def weights(verts):
 # ---------- springs (firmware constants, sdt clamp 0.06, 3 substeps) ----------
 class Springs:
     def __init__(self):
-        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0, lgL=0.0, lgR=0.0, wy=0.0)
+        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0, lgL=0.0, lgR=0.0, knL=0.0, knR=0.0, wy=0.0)
         self.v = dict(self.s)
     def step(self, tgt, dt=0.1):
         K = dict(hR=(80, 13), hY=(70, 11), hP=(80, 13), sq=(180, 20),
                  swL=(90, 13), swR=(90, 13), raL=(70, 12), raR=(70, 12),
-                 lgL=(90, 13), lgR=(90, 13), wy=(45, 10))
+                 lgL=(90, 13), lgR=(90, 13), knL=(110, 14), knR=(110, 14), wy=(45, 10))
         sdt = min(dt, 0.06)
         for _ in range(3):
             h = sdt / 3
@@ -93,6 +97,16 @@ def render(verts, tris, hw, aw, lw, spr, body):
         x[m] = px + piv
         y[m] = py * cs - pz * sn - 0.16
         z[m] = py * sn + pz * cs
+        if KNEE_W is not None:
+            km = m & (KNEE_W != 0)
+            if km.any():
+                idx = np.where(km)[0]
+                kwf = np.abs(KNEE_W[idx])
+                ka = spr.get('knL' if side < 0 else 'knR', 0.0) * kwf
+                kc, ks = np.cos(ka), np.sin(ka)
+                ky = y[idx] + 0.30; kz = z[idx]
+                y[idx] = ky * kc - kz * ks - 0.30
+                z[idx] = ky * ks + kz * kc
     # arms
     for side, swk, rak in ((-1, 'swL', 'raL'), (1, 'swR', 'raR')):
         m = (np.sign(aw) == side) & (aw != 0)
@@ -198,8 +212,9 @@ def exercise_frames(verts, tris, hw, aw, lw):
             tgt = dict(hP=-0.10, sq=-0.045, raL=2.3, raR=2.3); cap = 'STRETCH'
         elif et < 3.6:
             p = (et - 1.2) / 0.8
-            body['bob'] += -0.030 * (0.5 - 0.5 * np.cos(p * 2 * np.pi))
-            tgt = dict(hP=0.07, swL=-1.05, swR=-1.05); cap = 'SQUATS x3'
+            crouch = 0.5 - 0.5 * np.cos(p * 2 * np.pi)
+            body['bob'] += -0.030 * crouch
+            tgt = dict(hP=0.07, swL=-1.05, swR=-1.05, knL=crouch * 1.0, knR=crouch * 1.0); cap = 'SQUATS x3'
         elif et < 5.6:
             p = (et - 3.6) * np.pi
             tgt = dict(hY=np.sin(p) * 0.28, hR=np.sin(p - np.pi / 2) * 0.10); cap = 'NECK ROLLS'
@@ -208,7 +223,9 @@ def exercise_frames(verts, tris, hw, aw, lw):
             body['bob'] += abs(np.sin(p * np.pi)) * 0.010
             body['roll'] = np.sin(p * np.pi) * 0.045
             s = np.sin(p * np.pi) * 0.5
-            tgt = dict(swL=s, swR=-s, lgL=s, lgR=-s); cap = 'MARCHING'
+            cs = np.cos(p * np.pi)
+            tgt = dict(swL=s, swR=-s, lgL=s, lgR=-s,
+                       knL=max(0.0, cs) * 0.85, knR=max(0.0, -cs) * 0.85); cap = 'MARCHING'
         else:
             k = np.sin((et - 7.6) / 1.4 * np.pi)
             tgt = dict(hP=-0.05, sq=-0.025 * (1 - (et - 7.6) / 1.4), raL=1.15 * k, raR=1.15 * k); cap = 'DEEP BREATH'
@@ -231,7 +248,7 @@ def walk_frames(verts, tris, hw, aw, lw):
             phase += speed * 0.125 * 0.1
             s = np.sin(phase)
             tr = (2 / np.pi) * np.arcsin(0.95 * s)  # near-triangle leg swing (v9.13)
-            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-tr * 0.38, lgR=tr * 0.38, hY=0.08 * np.sin(phase * 0.5), wy=1.45)
+            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-tr * 0.38, lgR=tr * 0.38, knL=max(0.0, -np.cos(phase)) * 0.75, knR=max(0.0, np.cos(phase)) * 0.75, hY=0.08 * np.sin(phase * 0.5), wy=1.45)
             body['bob'] = -abs(np.sin(phase)) * 0.02
             body['roll'] = 0.025 * np.sin(phase * 2)
         else:

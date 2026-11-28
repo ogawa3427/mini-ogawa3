@@ -190,9 +190,14 @@ def main():
     arm_w = (arm_side * fade * 127).astype(np.int8)
     leg_fade = np.clip((-0.10 - local_y) / 0.08, 0, 1)
     leg_w = (leg_side * leg_fade * 127).astype(np.int8)
+    # knee weights (MDL5): same side as the leg, fading in below the
+    # knee line (local y -0.27 -> -0.33); the firmware rotates these
+    # verts around the knee pivot at y=-0.30 (hip -0.16, feet -0.445)
+    knee_fade = np.clip((-0.27 - local_y) / 0.06, 0, 1)
+    knee_w = (leg_side * knee_fade * 127).astype(np.int8)
 
     with open(OUT_BIN, "wb") as f:
-        f.write(b"MDL4")
+        f.write(b"MDL5")
         f.write(struct.pack("<II", len(q), len(tris)))
         f.write(struct.pack("<3f", *center))
         f.write(struct.pack("<f", scale / 32767.0))
@@ -201,6 +206,7 @@ def main():
             f.write(struct.pack("<3H H 3b B B B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], 0))
         f.write(arm_w.tobytes())
         f.write(leg_w.tobytes())
+        f.write(knee_w.tobytes())
 
     raw = open(OUT_BIN, "rb").read()
     with open(OUT_H, "w") as f:

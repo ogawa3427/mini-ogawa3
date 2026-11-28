@@ -16,7 +16,7 @@ KEY = "YOURKEY"
 def main() -> None:
     payload = json.dumps({"v": int(sys.argv[1]), "url": sys.argv[2], "k": KEY})
     req = urllib.request.Request(BOARD, data=payload.encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "curl/8"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         print(resp.status, resp.read().decode())
 

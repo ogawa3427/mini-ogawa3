@@ -84,10 +84,12 @@ static Model gModel;
 static uint8_t* gHeadW = nullptr;  // per-vertex head weight 0..255 (defined again below with the other head globals)
 static int16_t* gArmW = nullptr;   // per-vertex arm weight: sign = side (L-/R+), magnitude 0..255
 static int16_t* gLegW = nullptr;   // per-vertex leg weight (same encoding, MDL4)
+static int16_t* gKneeW = nullptr;  // per-vertex knee weight (same encoding, MDL5)
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
-  bool mdl4 = memcmp(p, "MDL4", 4) == 0;
+  bool mdl5 = memcmp(p, "MDL5", 4) == 0;
+  bool mdl4 = mdl5 || memcmp(p, "MDL4", 4) == 0;
   bool mdl3 = mdl4 || memcmp(p, "MDL3", 4) == 0;
   if (!mdl3 && memcmp(p, "MDL2", 4) != 0) return false;
   memcpy(&gModel.nv, p + 4, 4);
@@ -134,6 +136,15 @@ static bool loadModel() {
       for (uint32_t i = 0; i < gModel.nv; i++) gLegW[i] = 0;
     }
   }
+  gKneeW = (int16_t*)malloc(gModel.nv * 2);
+  if (gKneeW) {
+    if (mdl5) {
+      const int8_t* kw5 = (const int8_t*)(gModel.tris + gModel.nt * 14 + gModel.nv * 2);
+      for (uint32_t i = 0; i < gModel.nv; i++) gKneeW[i] = (int16_t)kw5[i] * 2;
+    } else {
+      for (uint32_t i = 0; i < gModel.nv; i++) gKneeW[i] = 0;
+    }
+  }
   return true;
   // tri stride is 14 bytes (see struct comment)
 }
@@ -149,6 +160,7 @@ static float gHeadRoll = 0, gHeadYaw = 0, gHeadPitch = 0, gSquash = 0;
 static float gArmSwingL = 0, gArmSwingR = 0;  // forward/back swing around the shoulder (rad)
 static float gArmRaiseL = 0, gArmRaiseR = 0;  // sideways raise amount (rad, positive = up)
 static float gLegSwingL = 0, gLegSwingR = 0;  // forward/back swing around the hip (rad)
+static float gKneeL = 0, gKneeR = 0;           // knee flexion (rad, v9.18: shin bends back)
 static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
 static bool gWalkActive = false;      // brain is in the walk state (set at brain end, read next frame)
 
@@ -332,6 +344,14 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
       x = px + pivX;
       y = py * cs - pz * sn - 0.16f;
       z = py * sn + pz * cs;
+      int16_t kw = gKneeW ? gKneeW[i] : 0;
+      if (kw) {  // shin bends around the knee pivot (flexion: foot goes back)
+        float kwf = (kw < 0 ? -kw : kw) * (1.0f / 255.0f);
+        float ka = (left ? gKneeL : gKneeR) * kwf, kc = cosf(ka), ks = sinf(ka);
+        float ky = y + 0.30f, kz = z;
+        y = ky * kc - kz * ks - 0.30f;
+        z = ky * ks + kz * kc;
+      }
     }
     int16_t aw = gArmW ? gArmW[i] : 0;
     if (aw) {  // rotate the arm around the shoulder pivot
@@ -822,6 +842,7 @@ void loop() {
   static float armSwLS = 0, armSwLV = 0, armSwRS = 0, armSwRV = 0;
   static float armRaLS = 0, armRaLV = 0, armRaRS = 0, armRaRV = 0;
   static float legSwLS = 0, legSwLV = 0, legSwRS = 0, legSwRV = 0;
+  static float kneeLS = 0, kneeLV = 0, kneeRS = 0, kneeRV = 0;
   static float walkYawS = 0, walkYawV = 0, walkFaceT = 0;  // face the walk direction
   static int bhvState = 0;  // 0 idle, 1 walk, 2 exercise
   static uint32_t bhvStateAt = 0, calmSince = 0, nextActionAt = 0, lookAt = 0;
@@ -839,6 +860,33 @@ void loop() {
     exBob = 0; exRoll = 0; exSquash = 0; walkBob = 0;
     gBhvFX = 0; gBhvFY = 0;
     walkFaceT = 0;
+    // start walking toward the longer free stretch of the gravity
+    // floor (user idea); false when there is no room either way.
+    auto startWalk = [&]() -> bool {
+      float gl = gLen > 1 ? gLen : 1;
+      float ghx = gravX / gl, ghy = gravY / gl;
+      float txv = -ghy, tyv = ghx;
+      auto freeLen = [&](float dx, float dy) {
+        float t = 1e9f;
+        if (dx > 1e-6f) t = fminf(t, (40.0f - physX) / dx);
+        else if (dx < -1e-6f) t = fminf(t, (-40.0f - physX) / dx);
+        if (dy > 1e-6f) t = fminf(t, (62.0f - physY) / dy);
+        else if (dy < -1e-6f) t = fminf(t, (-62.0f - physY) / dy);
+        return t;
+      };
+      float fp = freeLen(txv, tyv), fm = freeLen(-txv, -tyv);
+      float dir = fp >= fm ? 1.0f : -1.0f;
+      float free = fp >= fm ? fp : fm;
+      if (free < 30) return false;
+      float distW = 45 + (rand() % 55);
+      if (distW > free - 12) distW = free - 12;
+      walkTX = physX + txv * dir * distW; walkTY = physY + tyv * dir * distW;
+      if (walkTX > 36) walkTX = 36; if (walkTX < -36) walkTX = -36;
+      if (walkTY > 100) walkTY = 100; if (walkTY < -100) walkTY = -100;
+      bhvState = 1; bhvStateAt = t0;
+      Serial.printf("[bhv] walk free=%.0f dist=%.0f\n", free, distW);
+      return true;
+    };
     if (bhvState != 0) {  // abort check with state-aware thresholds (walking is fast by design)
       float spd = fabsf(physVX) + fabsf(physVY);
       bool ok = grounded && !stunned && !getupActive &&
@@ -853,43 +901,18 @@ void loop() {
       if (calm && nextActionAt && t0 > nextActionAt) {
         nextActionAt = 0;
         if (rand() % 100 < 45) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise"); }
-        else {
-          // walk toward the longer free stretch of the gravity floor
-          // (user idea): measure the open distance along the floor
-          // tangent both ways inside the body's travel box, pick the
-          // roomier side, and stop short of the wall.
-          float gl = gLen > 1 ? gLen : 1;
-          float ghx = gravX / gl, ghy = gravY / gl;
-          float txv = -ghy, tyv = ghx;
-          auto freeLen = [&](float dx, float dy) {
-            float t = 1e9f;
-            if (dx > 1e-6f) t = fminf(t, (40.0f - physX) / dx);
-            else if (dx < -1e-6f) t = fminf(t, (-40.0f - physX) / dx);
-            if (dy > 1e-6f) t = fminf(t, (62.0f - physY) / dy);
-            else if (dy < -1e-6f) t = fminf(t, (-62.0f - physY) / dy);
-            return t;
-          };
-          float fp = freeLen(txv, tyv), fm = freeLen(-txv, -tyv);
-          float dir = fp >= fm ? 1.0f : -1.0f;
-          float free = fp >= fm ? fp : fm;
-          if (free < 30) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise (no room)"); }
-          else {
-            float distW = 45 + (rand() % 55);
-            if (distW > free - 12) distW = free - 12;
-            walkTX = physX + txv * dir * distW; walkTY = physY + tyv * dir * distW;
-            if (walkTX > 36) walkTX = 36; if (walkTX < -36) walkTX = -36;
-            if (walkTY > 100) walkTY = 100; if (walkTY < -100) walkTY = -100;
-            bhvState = 1; bhvStateAt = t0;
-            Serial.printf("[bhv] walk free=%.0f dist=%.0f\n", free, distW);
-          }
-        }
+        else if (!startWalk()) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise (no room)"); }
       }
     } else if (bhvState == 1) {
       float dx = walkTX - physX, dy = walkTY - physY;
       float d = sqrtf(dx * dx + dy * dy);
       if (d < 14 || t0 - bhvStateAt > 6000) {
-        bhvState = 0; nextActionAt = t0 + 4000 + (rand() % 4000);
-        Serial.println("[bhv] arrived -> idle");
+        if (d < 14 && (rand() % 100) < 35 && startWalk()) {
+          Serial.println("[bhv] arrived -> walk again");
+        } else {
+          bhvState = 0; nextActionAt = t0 + 4000 + (rand() % 4000);
+          Serial.println("[bhv] arrived -> idle");
+        }
       } else {
         float ux = dx / d, uy = dy / d;
         float des = d * 1.4f; if (des > 40) des = 40;
@@ -915,6 +938,7 @@ void loop() {
       else if (et < 5.6f) { float p = (et - 3.6f) * 3.14159f; bhvHeadYaw = sinf(p) * 0.28f; bhvHeadRoll = sinf(p - 1.5708f) * 0.10f; }  // neck rolls
       else if (et < 7.6f) { float p = (et - 5.6f) / 0.36f; exBob = fabsf(sinf(p * 3.14159f)) * 0.010f; exRoll = sinf(p * 3.14159f) * 0.045f; }  // marching
       else if (et < 9.0f) { bhvHeadPitch = -0.05f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
+      else if ((rand() % 100) < 50 && startWalk()) { Serial.println("[bhv] exercise -> walk"); }
       else { bhvState = 0; nextActionAt = t0 + 5000 + (rand() % 5000); Serial.println("[bhv] done -> idle"); }
     }
     gWalkActive = (bhvState == 1);  // read by next frame's controller/physics
@@ -1005,6 +1029,26 @@ void loop() {
         lgTL = s; lgTR = -s;
       }
     }
+    // knee targets (v9.18): the swing leg bends while it comes
+    // forward; squats bend both knees with the dip.
+    float knTL = 0, knTR = 0;
+    if (bhvState == 1) {
+      float cs = cosf(stepPhase);
+      knTL = cs < 0 ? -cs * 0.75f : 0;
+      knTR = cs > 0 ? cs * 0.75f : 0;
+    } else if (bhvState == 2) {
+      float et = (t0 - bhvStateAt) * 0.001f;
+      if (et >= 1.2f && et < 3.6f) {  // squats
+        float p = (et - 1.2f) / 0.8f;
+        float c = 0.5f - 0.5f * cosf(p * 6.28318f);
+        knTL = knTR = c * 1.0f;
+      } else if (et >= 5.6f && et < 7.6f) {  // marching
+        float th = (et - 5.6f) / 0.36f * 3.14159f;
+        float cs = cosf(th);
+        knTL = cs > 0 ? cs * 0.85f : 0;
+        knTR = cs < 0 ? -cs * 0.85f : 0;
+      }
+    }
     float sdt = dt > 0.06f ? 0.06f : dt;
     for (int s = 0; s < 3; s++) {
       float h = sdt / 3;
@@ -1023,6 +1067,9 @@ void loop() {
       legSwLV += (90 * (lgTL - legSwLS) - 13 * legSwLV) * h;
       legSwRV += (90 * (lgTR - legSwRS) - 13 * legSwRV) * h;
       legSwLS += legSwLV * h; legSwRS += legSwRV * h;
+      kneeLV += (110 * (knTL - kneeLS) - 14 * kneeLV) * h;
+      kneeRV += (110 * (knTR - kneeRS) - 14 * kneeRV) * h;
+      kneeLS += kneeLV * h; kneeRS += kneeRV * h;
       walkYawV += (60 * (walkFaceT - walkYawS) - 11 * walkYawV) * h;
       walkYawS += walkYawV * h;
     }
@@ -1033,9 +1080,12 @@ void loop() {
     if (!isfinite(armRaRS) || !isfinite(armRaRV)) { armRaRS = 0; armRaRV = 0; }
     if (!isfinite(legSwLS) || !isfinite(legSwLV)) { legSwLS = 0; legSwLV = 0; }
     if (!isfinite(legSwRS) || !isfinite(legSwRV)) { legSwRS = 0; legSwRV = 0; }
+    if (!isfinite(kneeLS) || !isfinite(kneeLV)) { kneeLS = 0; kneeLV = 0; }
+    if (!isfinite(kneeRS) || !isfinite(kneeRV)) { kneeRS = 0; kneeRV = 0; }
     gArmSwingL = armSwLS; gArmSwingR = armSwRS;
     gArmRaiseL = armRaLS; gArmRaiseR = armRaRS;
     gLegSwingL = legSwLS; gLegSwingR = legSwRS;
+    gKneeL = kneeLS; gKneeR = kneeRS;
     if (!isfinite(headRollS) || !isfinite(headRollV)) { headRollS = 0; headRollV = 0; }
     if (!isfinite(headYawS) || !isfinite(headYawV)) { headYawS = 0; headYawV = 0; }
     if (!isfinite(headPitchS) || !isfinite(headPitchV)) { headPitchS = 0; headPitchV = 0; }
