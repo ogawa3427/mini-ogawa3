@@ -22,6 +22,15 @@ static bool gApMode = false;
 static bool gOnline = false;
 static uint32_t gStaStart = 0, gLastReconnect = 0, gLastPoll = 0;
 static char gStatus[40] = "wifi...";
+static int gDiscReason = 0;
+static bool gApFound = false;
+
+static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    gDiscReason = info.wifi_sta_disconnected.reason;
+    Serial.printf("[ota] wifi disconnected, reason %d\n", gDiscReason);
+  }
+}
 
 static void setStatus(const char* s) {
   snprintf(gStatus, sizeof(gStatus), "v%d %s", FW_VERSION, s);
@@ -73,7 +82,6 @@ static void startAP() {
   });
   gServer.begin();
   gApMode = true;
-  setStatus("AP setup");
   Serial.printf("[ota] setup AP up: MUSE-BODY-SETUP, open http://%s\n",
                 WiFi.softAPIP().toString().c_str());
 }
@@ -171,12 +179,21 @@ void otaSetup() {
   WiFi.persistent(false);
   if (gSsid.length() > 0) {
     WiFi.mode(WIFI_STA);
+    WiFi.onEvent(onWifiEvent);
+    int n = WiFi.scanNetworks();
+    for (int i = 0; i < n; i++) {
+      Serial.printf("[ota] scan: '%s' ch%d rssi%d\n", WiFi.SSID(i).c_str(),
+                    WiFi.channel(i), (int)WiFi.RSSI(i));
+      if (WiFi.SSID(i) == gSsid) gApFound = true;
+    }
+    Serial.printf("[ota] target ssid %s\n", gApFound ? "FOUND" : "NOT FOUND");
     WiFi.begin(gSsid.c_str(), gPass.c_str());
     gStaStart = millis();
     Serial.printf("[ota] joining wifi '%s' (fw %d)\n", gSsid.c_str(), FW_VERSION);
   } else {
     Serial.println("[ota] no wifi creds -> setup AP");
     startAP();
+    setStatus("AP setup");
   }
 }
 
@@ -189,11 +206,18 @@ void otaLoop() {
     gOnline = false;
     uint32_t now = millis();
     if (gStaStart && now - gStaStart > 25000) {
-      // cannot join (wrong password / hotspot off): offer the setup
-      // AP so the user can fix it from their phone.
+      // cannot join: show the diagnosis on screen, then offer the
+      // setup AP so the user can fix it from their phone.
       Serial.println("[ota] sta join timeout -> setup AP");
       gStaStart = 0;
       startAP();
+      if (!gApFound) {
+        setStatus("noAP");
+      } else {
+        char diag[24];
+        snprintf(diag, sizeof(diag), "ng:%d", gDiscReason);
+        setStatus(diag);
+      }
       return;
     }
     if (now - gLastReconnect > 15000) {
