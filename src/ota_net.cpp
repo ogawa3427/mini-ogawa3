@@ -9,6 +9,7 @@
 #include <Preferences.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <vector>
 
 // The board: a Cloudflare Worker on the user's account (see
 // tools/OTA_NOTES.md). The payload key gates announcements; the
@@ -55,20 +56,65 @@ static void postHello(const char* note) {
   }
 }
 
+static std::vector<String> gScanList;
+
+static String htmlEscape(const String& in) {
+  String out;
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else out += c;
+  }
+  return out;
+}
+
 static void startAP() {
-  WiFi.mode(WIFI_AP);
+  // Scan first (AP_STA so the AP can stay up): the setup page offers
+  // the found SSIDs as a pick-list, so the SSID bytes come from the
+  // scan itself and never pass through the phone keyboard / form
+  // encoding. That is what makes non-ASCII (e.g. Chinese) SSIDs work:
+  // typed submission from a phone browser can arrive in a legacy
+  // encoding and silently mismatch the broadcast bytes.
+  WiFi.disconnect();
+  WiFi.mode(WIFI_AP_STA);
+  gScanList.clear();
+  int n = WiFi.scanNetworks();
+  for (int i = 0; i < n && (int)gScanList.size() < 24; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.length() == 0) continue;
+    bool dup = false;
+    for (auto& x : gScanList) if (x == ssid) dup = true;
+    if (!dup) gScanList.push_back(ssid);
+  }
   WiFi.softAP("MUSE-BODY-SETUP");
   gServer.on("/", []() {
-    gServer.send(200, "text/html",
-      "<html><body><h3>MUSE body Wi-Fi setup</h3>"
-      "<form method='POST' action='/save'>"
-      "SSID: <input name='ssid'><br>"
-      "Password: <input name='pass' type='password'><br>"
-      "<input type='submit' value='Save and connect'>"
-      "</form></body></html>");
+    String html =
+      "<html><head><meta charset='utf-8'></head><body>"
+      "<h3>MUSE body Wi-Fi setup</h3>"
+      "<form method='POST' action='/save' accept-charset='UTF-8'>"
+      "Network: <select name='pick'>";
+    for (size_t i = 0; i < gScanList.size(); i++) {
+      html += "<option value='" + String((int)i) + "'>" +
+              htmlEscape(gScanList[i]) + "</option>";
+    }
+    html += "</select><br>or type SSID: <input name='ssid'><br>"
+            "Password: <input name='pass' type='password'><br>"
+            "<input type='submit' value='Save and connect'>"
+            "</form></body></html>";
+    gServer.send(200, "text/html", html);
   });
   gServer.on("/save", []() {
-    gSsid = gServer.arg("ssid");
+    String typed = gServer.arg("ssid");
+    String pick = gServer.arg("pick");
+    if (typed.length() > 0) {
+      gSsid = typed;
+    } else if (pick.length() > 0) {
+      int idx = pick.toInt();
+      if (idx >= 0 && idx < (int)gScanList.size()) gSsid = gScanList[idx];
+    }
     gPass = gServer.arg("pass");
     Preferences p;
     p.begin("wificfg", false);
@@ -76,7 +122,7 @@ static void startAP() {
     p.putString("pass", gPass);
     p.end();
     gServer.send(200, "text/plain", "saved, restarting...");
-    Serial.println("[ota] wifi creds saved, restarting");
+    Serial.printf("[ota] wifi creds saved for '%s', restarting\n", gSsid.c_str());
     delay(600);
     ESP.restart();
   });
