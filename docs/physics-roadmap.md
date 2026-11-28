@@ -135,3 +135,29 @@ v10 移植への含意：起き上がりは移植可能な設計が得られた�
 - 原因切り分け：tools/v10_native（実物の v10_main.cpp をスタブでホスト実行）では全重力方向で破綻なし（正立 tilt 0.000、横向き・斜めは安定静止、逆さはリスポーン循環＝想定通り）。ファームのロジック自体は無罪。残る容疑は電源（電池切れ/ブラウンアウト：同日20:32に電源リセット記録あり）等の実機側。次のv10配信はUSB給電下で行うこと。
 - v10.2（FW 100100）：起き上がりをファームへ移植（body_sim試作2の段階シーケンス＋足の置き直し＋IK支柱＋ルートトルク、剛性切替つき）。BtnAは「つつく」（胴にインパルス→転倒→自力で起き上がる）に変更。ネイティブハーネスで両方向の転倒から3回連続で起き上がり成功を確認。残る安全網は25秒リスポーンと起き上がり2回失敗時リスポーン。
 - v10実機クラッシュループの原因確定（2026-11-28 22:00）：Chipmunkの cpFloat がアプリ側 double／ライブラリ側 float になっていた（CP_USE_DOUBLES のデフォルトは1で、library.json のフラグはライブラリ自身にしか効かない）。env の build_flags に -DCP_USE_DOUBLES=0 を追加して解決方向。ネイティブ検証は全TU同一フラグで揃っていたため再現しなかった。v10.3 = FW 100101。
+
+## 2026-11-28 night — homebrew engine (phys.h) status
+- Replaced Chipmunk with a full-scratch engine `src/phys.h` (velocity-level
+  sequential impulses, Baumgarte bias; boxes+circles vs 4 static walls;
+  pivot + one-sided rotary limit + damped-spring joints). v10_main fully
+  converted; native harness runs the real firmware code.
+- STAND: rock solid (tilt ~0.01). FLOOR GET-UP: works (fall → caught).
+- KEY FINDING: solver iterations are a softness dial. At 10 iterations the
+  pivot+contact network friction-locks the body and NO torque can raise it;
+  at 4 iterations the get-up works. Over-convergence was the lock, not
+  torque or friction magnitude.
+- Gravity-frame control implemented (stand + get-up use the gravity
+  frame; the wall gravity points at is the floor). Side/top-wall GET-UPS
+  still FAIL: the body ends flat on a 270-wide wall and the sequence's
+  tuck/roll stalls (hip stays ~0 under full torque). Tried: un-wedge hop
+  (corner/inverted), 0.7 s flat-pose normalization phase. Neither closed
+  it. Floor case unaffected by both.
+- Hard joint limits conflict with the get-up: a position-level limit
+  clamp (even capped at 0.02 rad/substep) and a stiffer velocity-limit
+  return (0.35 bias / 20 rad/s) BOTH break the floor get-up — the rise
+  leans on joints riding their limits. Limits stay soft (0.2/dt, cap 8)
+  for now; the on-device "wrong-way bend" complaint is therefore NOT
+  yet fixed by this engine.
+- BtnA poke (6000) no longer topples the rigid stand in the new solver;
+  needs retuning.
+- NOT shipped: device stays on v10.3 (FW 100101). phys.h work is WIP.

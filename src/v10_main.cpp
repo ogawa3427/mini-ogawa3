@@ -1,7 +1,8 @@
 // v10: articulated-body firmware (the "zenmori" physics overhaul).
 //
 // The c20 body as 12 rigid parts (torso, head, arms x4, legs x6) in a
-// Chipmunk2D world, joints driven by damped rotary springs toward
+// hand-written physics world (src/phys.h, no physics library), joints
+// driven by damped rotary springs toward
 // target angles with anatomical rotary limits — the exact model that
 // tools/body_sim.py validated on the host (stand: rock solid; get-up:
 // solved in trial 2; walk travel: still open). World coordinates are
@@ -15,7 +16,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <esp_heap_caps.h>
-#include <chipmunk/chipmunk.h>
+#include "phys.h"
 #include "ota_net.h"
 #include "model_c20_mdl6.h"
 
@@ -25,19 +26,19 @@ static const float GRAV = 1500.0f;
 static const float DT = 1.0f / 480.0f;         // stiff springs need 480 Hz
 
 static M5Canvas canvas(&M5.Display);
-static cpSpace* gSpace = nullptr;
+static phys::World gW;
 
 struct Part {
-  cpBody* b;
+  int b;              // body index in gW
   float w, h, r;      // box w/h or circle r
   bool circle;
   uint16_t color;
 };
 struct Joint {
-  cpBody *a, *b;
-  cpConstraint* spring;
+  int j;              // joint index in gW
   float target;
 };
+using phys::Vec;
 
 static Part gParts[12];
 static Joint gJoints[11];
@@ -45,54 +46,35 @@ enum { P_TORSO, P_HEAD, P_UARML, P_UARMR, P_FARML, P_FARMR,
        P_THIGHL, P_THIGHR, P_SHINL, P_SHINR, P_FOOTL, P_FOOTR };
 enum { J_NECK, J_SHL, J_SHR, J_ELL, J_ELR, J_HIPL, J_HIPR,
        J_KNEEL, J_KNEER, J_ANKL, J_ANKR };
+static phys::Body& PB(int part) { return gW.bodies[gParts[part].b]; }
 
 static float wrapA(float a) {
   while (a > (float)M_PI) a -= 2 * (float)M_PI;
   while (a < -(float)M_PI) a += 2 * (float)M_PI;
   return a;
 }
-static float rel(const Joint& j) { return wrapA((float)(cpBodyGetAngle(j.b) - cpBodyGetAngle(j.a))); }
+static float rel(const Joint& j) {
+  const phys::Joint& pj = gW.joints[j.j];
+  return wrapA(gW.bodies[pj.b].a - gW.bodies[pj.a].a);
+}
 
-static cpBody* mkBody(cpFloat mass, cpFloat moment, float x, float y) {
-  cpBody* b = cpBodyNew(mass, moment);
-  cpBodySetPosition(b, cpv(x, y));
-  cpSpaceAddBody(gSpace, b);
-  return b;
-}
-static void mkShape(cpBody* b, cpShape* s) {
-  cpShapeSetFriction(s, 0.9);
-  cpShapeSetFilter(s, cpShapeFilterNew(7, CP_ALL_CATEGORIES, CP_ALL_CATEGORIES));
-  cpSpaceAddShape(gSpace, s);
-}
-static void mkJoint(int idx, cpBody* a, cpBody* b, float ax, float ay,
+static void mkJoint(int idx, int a, int b, float ax, float ay,
                     float stiff, float damp, float lo, float hi) {
-  cpSpaceAddConstraint(gSpace, cpPivotJointNew(a, b, cpv(ax, ay)));
-  cpSpaceAddConstraint(gSpace, cpRotaryLimitJointNew(a, b, lo, hi));
-  // Chipmunk's rotary spring measures (a - b): rest = -(base + target),
-  // base = 0 for the upright spawn (unit-tested on the host).
-  cpConstraint* spr = cpDampedRotarySpringNew(a, b, 0.0, stiff, damp);
-  cpSpaceAddConstraint(gSpace, spr);
-  gJoints[idx] = {a, b, spr, 0.0f};
+  int j = gW.addJoint(a, b, Vec(ax, ay), lo, hi, stiff, damp);
+  gJoints[idx] = {j, 0.0f};
 }
 
 static void buildWorld() {
-  if (gSpace) cpSpaceFree(gSpace);
-  gSpace = cpSpaceNew();
-  cpSpaceSetIterations(gSpace, 20);
-  cpSpaceSetGravity(gSpace, cpv(0, GRAV));
-  cpBody* stat = cpSpaceGetStaticBody(gSpace);
-  const float seg[4][4] = {{4, 4, 4, WH - 4}, {4, WH - 4, WW - 4, WH - 4},
-                           {WW - 4, WH - 4, WW - 4, 4}, {4, 4, WW - 4, 4}};
-  for (auto& s : seg) {
-    cpShape* sh = cpSegmentShapeNew(stat, cpv(s[0], s[1]), cpv(s[2], s[3]), 4);
-    cpShapeSetFriction(sh, 0.95);
-    cpSpaceAddShape(gSpace, sh);
-  }
+  gW.init(Vec(0, GRAV), 0.92f, 0.0f);
+  // walls as static AABBs; inner faces at 8 (the old segments inset 4
+  // with radius 4 presented the same surface).
+  gW.setWall(0, Vec(-8, WH / 2), 32, WH + 32);
+  gW.setWall(1, Vec(WW + 8, WH / 2), 32, WH + 32);
+  gW.setWall(2, Vec(WW / 2, -8), WW + 32, 32);
+  gW.setWall(3, Vec(WW / 2, WH + 8), WW + 32, 32);
   const float hx = WW / 2, hy = WH - 68;  // hip spawn (sim: H-68)
-  auto P = [&](float dx, float dy) { return cpv(hx + dx, hy + dy); };
   auto box = [&](int idx, float mass, float w, float h, float dx, float dy, uint16_t col) {
-    cpBody* b = mkBody(mass, cpMomentForBox(mass, w, h), hx + dx, hy + dy);
-    mkShape(b, cpBoxShapeNew(b, w, h, 1.5));
+    int b = gW.addBody(mass, w, h, Vec(hx + dx, hy + dy));
     gParts[idx] = {b, w, h, 0, false, col};
     return b;
   };
@@ -101,24 +83,22 @@ static void buildWorld() {
   const uint16_t VEST = canvas.color565(125, 90, 60);
   const uint16_t PANTS = canvas.color565(58, 70, 100);
   const uint16_t SHOE = canvas.color565(44, 44, 52);
-  cpBody* torso = box(P_TORSO, 5.0, 30, 54, 0, -27, VEST);
-  cpBody* headB = mkBody(1.2, cpMomentForCircle(1.2, 0, 17, cpvzero), hx, hy - 70);
-  mkShape(headB, cpCircleShapeNew(headB, 17, cpvzero));
+  int torso = box(P_TORSO, 5.0, 30, 54, 0, -27, VEST);
+  int headB = gW.addCircle(1.2, 17, Vec(hx, hy - 70));
   gParts[P_HEAD] = {headB, 0, 0, 17, true, SKIN};
-  cpBody* uarmL = box(P_UARML, 0.4, 9, 26, -19, -35, SLEEVE);
-  cpBody* uarmR = box(P_UARMR, 0.4, 9, 26, 19, -35, SLEEVE);
-  cpBody* farmL = box(P_FARML, 0.3, 8, 24, -19, -9, SKIN);
-  cpBody* farmR = box(P_FARMR, 0.3, 8, 24, 19, -9, SKIN);
-  cpBody* thighL = box(P_THIGHL, 0.8, 11, 27, -8, 14, PANTS);
-  cpBody* thighR = box(P_THIGHR, 0.8, 11, 27, 8, 14, PANTS);
-  cpBody* shinL = box(P_SHINL, 0.6, 10, 26, -8, 41, PANTS);
-  cpBody* shinR = box(P_SHINR, 0.6, 10, 26, 8, 41, PANTS);
-  cpBody* footL = box(P_FOOTL, 0.3, 30, 7, -8, 56, SHOE);
-  cpBody* footR = box(P_FOOTR, 0.3, 30, 7, 8, 56, SHOE);
-  auto J = [&](int idx, cpBody* a, cpBody* b, float dx, float dy,
+  int uarmL = box(P_UARML, 0.4, 9, 26, -19, -35, SLEEVE);
+  int uarmR = box(P_UARMR, 0.4, 9, 26, 19, -35, SLEEVE);
+  int farmL = box(P_FARML, 0.3, 8, 24, -19, -9, SKIN);
+  int farmR = box(P_FARMR, 0.3, 8, 24, 19, -9, SKIN);
+  int thighL = box(P_THIGHL, 0.8, 11, 27, -8, 14, PANTS);
+  int thighR = box(P_THIGHR, 0.8, 11, 27, 8, 14, PANTS);
+  int shinL = box(P_SHINL, 0.6, 10, 26, -8, 41, PANTS);
+  int shinR = box(P_SHINR, 0.6, 10, 26, 8, 41, PANTS);
+  int footL = box(P_FOOTL, 0.3, 30, 7, -8, 56, SHOE);
+  int footR = box(P_FOOTR, 0.3, 30, 7, 8, 56, SHOE);
+  auto J = [&](int idx, int a, int b, float dx, float dy,
                float stiff, float damp, float lo, float hi) {
-    cpVect w = P(dx, dy);
-    mkJoint(idx, a, b, (float)w.x, (float)w.y, stiff, damp, lo, hi);
+    mkJoint(idx, a, b, hx + dx, hy + dy, stiff, damp, lo, hi);
   };
   J(J_NECK, torso, headB, 0, -54, 120000, 6000, -0.7, 0.7);
   J(J_SHL, torso, uarmL, -17, -48, 90000, 4500, -2.6, 2.6);
@@ -134,14 +114,20 @@ static void buildWorld() {
 }
 
 static float bodyComX();
+static float gravTilt();
+static phys::Vec bodyCom();
+static phys::Vec floorPoint(phys::Vec from);
+static phys::Vec gGrav = phys::Vec(0, GRAV);
+static phys::Vec gDown = phys::Vec(0, 1), gUp = phys::Vec(0, -1), gTan = phys::Vec(1, 0);
 
 // Balance controller, ported from body_sim.py stand_targets().
 static void standControl() {
-  float th = wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b));
-  float cx = bodyComX();
-  float sup = (float)(cpBodyGetPosition(gParts[P_FOOTL].b).x +
-                      cpBodyGetPosition(gParts[P_FOOTR].b).x) / 2;
-  float e = cx - sup;
+  float th = gravTilt();
+  Vec com = bodyCom();
+  float comT = com.x * gTan.x + com.y * gTan.y;
+  Vec fm = (PB(P_FOOTL).p + PB(P_FOOTR).p) * 0.5f;
+  float supT = fm.x * gTan.x + fm.y * gTan.y;
+  float e = comT - supT;
   float lean = fmaxf(-0.22f, fminf(0.22f, -0.005f * e));
   float hip = fmaxf(-0.35f, fminf(0.35f, (lean - th) * 0.6f));
   gJoints[J_HIPL].target = hip;
@@ -151,8 +137,10 @@ static void standControl() {
   gJoints[J_NECK].target = -th * 0.5f;
   gJoints[J_ELL].target = 0.15f;
   gJoints[J_ELR].target = 0.15f;
-  gJoints[J_ANKL].target = -(th + rel(gJoints[J_HIPL]) + rel(gJoints[J_KNEEL]));
-  gJoints[J_ANKR].target = -(th + rel(gJoints[J_HIPR]) + rel(gJoints[J_KNEER]));
+  float aT = PB(P_TORSO).a;
+  float footWorld = atan2f(gTan.y, gTan.x);
+  gJoints[J_ANKL].target = wrapA(footWorld - (aT + rel(gJoints[J_HIPL]) + rel(gJoints[J_KNEEL])));
+  gJoints[J_ANKR].target = wrapA(footWorld - (aT + rel(gJoints[J_HIPR]) + rel(gJoints[J_KNEER])));
 }
 
 
@@ -163,13 +151,13 @@ static void standControl() {
 static int gMode = 0;  // 0 = stand, 1 = get-up
 static uint32_t gModeMs = 0, gDownMs = 0;
 static float gRootTau = 0;
-static float gPlantX[2] = {0, 0}, gTargetX[2] = {0, 0}, gFromX[2] = {0, 0};
+static Vec gPlantP[2], gTargetP[2], gFromP[2];
 static bool gPlanted = false, gFromSet[2] = {false, false};
 static int gGetupFails = 0;
 
 static void setStiff(int j, float k, float d) {
-  cpDampedRotarySpringSetStiffness(gJoints[j].spring, k);
-  cpDampedRotarySpringSetDamping(gJoints[j].spring, d);
+  gW.joints[gJoints[j].j].stiff = k;
+  gW.joints[gJoints[j].j].damp = d;
 }
 static void stiffStand() {
   setStiff(J_HIPL, 900000, 30000); setStiff(J_HIPR, 900000, 30000);
@@ -200,18 +188,18 @@ static const int GU_JMAP[11] = {J_NECK, J_SHL, J_SHR, J_ELL, J_ELR, J_HIPL, J_HI
 static float bodyComX() {
   float m = 0, cx = 0;
   for (auto& p : gParts) {
-    float pm = (float)cpBodyGetMass(p.b);
+    float pm = gW.bodies[p.b].m;
     m += pm;
-    cx += (float)cpBodyGetPosition(p.b).x * pm;
+    cx += gW.bodies[p.b].p.x * pm;
   }
   return cx / m;
 }
 
 static void legIK(int side, float tx, float ty) {  // side 0=L, 1=R
-  cpBody* torso = gParts[P_TORSO].b;
-  float T = wrapA((float)cpBodyGetAngle(torso));
-  cpVect hp = cpBodyLocalToWorld(torso, cpv(side == 0 ? -8 : 8, 27));
-  float vx = tx - (float)hp.x, vy = ty - (float)hp.y;
+  phys::Body& torso = PB(P_TORSO);
+  float T = wrapA(torso.a);
+  Vec hp = torso.localToWorld(Vec(side == 0 ? -8 : 8, 27));
+  float vx = tx - hp.x, vy = ty - hp.y;
   float c = cosf(T), sn = sinf(T);
   float px = vx * c + vy * sn, py = -vx * sn + vy * c;
   float d = hypotf(px, py);
@@ -226,9 +214,17 @@ static void legIK(int side, float tx, float ty) {  // side 0=L, 1=R
 }
 
 static void getupControl(float t) {
-  cpBody* torso = gParts[P_TORSO].b;
-  float th = wrapA((float)cpBodyGetAngle(torso));
-  float w = (float)cpBodyGetAngularVelocity(torso);
+  // Phase 0 (0.7 s): normalize to the flat pose first. The sequence
+  // was tuned from a canonical lying pose; falls that end tangled
+  // (arm trapped, knee stressed) defeat it, so untangle first.
+  if (t < 0.7f) {
+    for (int i = 0; i < 11; i++) gJoints[GU_JMAP[i]].target = 0;
+    gRootTau = 0;
+    return;
+  }
+  t -= 0.7f;
+  float th = gravTilt();
+  float w = PB(P_TORSO).w;
   gRootTau = 0;
   if (t < 2.6f) {
     const float* p0 = GU_FLAT;
@@ -245,11 +241,11 @@ static void getupControl(float t) {
     return;
   }
   if (!gPlanted) {
-    float comx = bodyComX();
-    gTargetX[0] = comx - 4;
-    gTargetX[1] = comx + 12;
-    gPlantX[0] = (float)cpBodyGetPosition(gParts[P_FOOTL].b).x;
-    gPlantX[1] = (float)cpBodyGetPosition(gParts[P_FOOTR].b).x;
+    Vec base = floorPoint(bodyCom()) - gDown * 6.0f;  // ankle rest line
+    gTargetP[0] = base - gTan * 4.0f;
+    gTargetP[1] = base + gTan * 12.0f;
+    gPlantP[0] = PB(P_FOOTL).p;
+    gPlantP[1] = PB(P_FOOTR).p;
     gFromSet[0] = gFromSet[1] = false;
     gPlanted = true;
     stiffGetupB();
@@ -264,18 +260,18 @@ static void getupControl(float t) {
   for (int side = 0; side < 2; side++) {
     float s0 = side == 0 ? 2.6f : 3.0f, s1 = side == 0 ? 3.0f : 3.4f;
     if (t < s0) {
-      legIK(side, gPlantX[side], 466.0f);
+      legIK(side, gPlantP[side].x, gPlantP[side].y);
     } else if (t < s1) {
       if (!gFromSet[side]) {
-        gFromX[side] = (float)cpBodyGetPosition(side == 0 ? gParts[P_FOOTL].b : gParts[P_FOOTR].b).x;
+        gFromP[side] = PB(side == 0 ? P_FOOTL : P_FOOTR).p;
         gFromSet[side] = true;
       }
       float p = (t - s0) / (s1 - s0);
       float sm = p * p * (3 - 2 * p);
-      float x = gFromX[side] + (gTargetX[side] - gFromX[side]) * sm;
-      legIK(side, x, 466.0f - 14.0f * sinf((float)M_PI * p));
+      Vec pt = gFromP[side] + (gTargetP[side] - gFromP[side]) * sm + gUp * (14.0f * sinf((float)M_PI * p));
+      legIK(side, pt.x, pt.y);
     } else {
-      legIK(side, gTargetX[side], 466.0f);
+      legIK(side, gTargetP[side].x, gTargetP[side].y);
     }
   }
   if (th < -0.35f) {
@@ -298,23 +294,69 @@ static void enterGetup(uint32_t now) {
   gModeMs = now;
   gPlanted = false;
   stiffGetupA();
+  // Un-wedge hop: corner-piled or inverted rest poses defeat the
+  // sequence geometry, so toss the body toward open space first and
+  // let it land flat; the phases then run in the clear.
+  Vec com = bodyCom();
+  float comT = com.x * gTan.x + com.y * gTan.y;
+  float lo = 8, hi = (fabsf(gDown.y) > fabsf(gDown.x)) ? WW - 8 : WH - 8;
+  float tilt = fabsf(gravTilt());
+  bool cornered = (comT - lo < 55 || hi - comT < 55);
+  if (cornered || tilt > 2.4f) {
+    phys::Body& tb = PB(P_TORSO);
+    float dirC = (comT - lo < hi - comT) ? 1.0f : -1.0f;
+    Vec r = tb.localToWorld(Vec(0, -24)) - tb.p;
+    tb.applyImpulse(gUp * (tb.m * 150.0f) + gTan * (dirC * tb.m * 100.0f), r);
+    Serial.println("[v10] getup hop (un-wedge)");
+  }
   Serial.println("[v10] getup start");
 }
 
-static cpVect gGrav = cpv(0, GRAV);
 static void updateGravity() {
   float ax, ay, az;
   if (M5.Imu.getAccel(&ax, &ay, &az)) {
     float gx = -ax, gy = ay;  // screen frame (measured, v6): gx right, gy down
     float mag = sqrtf(gx * gx + gy * gy);
-    if (mag > 0.25f) gGrav = cpv(gx / mag * GRAV, gy / mag * GRAV);
+    if (mag > 0.25f) {
+      gGrav = Vec(gx / mag * GRAV, gy / mag * GRAV);
+      gDown = Vec(gx / mag, gy / mag);
+      gUp = Vec(-gDown.x, -gDown.y);
+      gTan = Vec(gDown.y, -gDown.x);
+    }
   }
-  cpSpaceSetGravity(gSpace, gGrav);
+  gW.gravity = gGrav;
+}
+// Signed angle of the body's up axis away from gravity-up (0 = standing
+// on whichever wall gravity points at).
+static float gravTilt() {
+  float beta = PB(P_TORSO).a - (float)M_PI / 2;
+  float phi = atan2f(gUp.y, gUp.x);
+  return wrapA(beta - phi);
+}
+static Vec bodyCom() {
+  float m = 0;
+  Vec c(0, 0);
+  for (auto& p : gParts) {
+    float pm = gW.bodies[p.b].m;
+    m += pm;
+    c = c + gW.bodies[p.b].p * pm;
+  }
+  return c * (1.0f / m);
+}
+// Where the gravity ray from `from` meets the room boundary (the floor).
+static Vec floorPoint(Vec from) {
+  float best = 1e9f;
+  if (gDown.x > 0.01f) { float t = (WW - 8 - from.x) / gDown.x; if (t > 0 && t < best) best = t; }
+  if (gDown.x < -0.01f) { float t = (8 - from.x) / gDown.x; if (t > 0 && t < best) best = t; }
+  if (gDown.y > 0.01f) { float t = (WH - 8 - from.y) / gDown.y; if (t > 0 && t < best) best = t; }
+  if (gDown.y < -0.01f) { float t = (8 - from.y) / gDown.y; if (t > 0 && t < best) best = t; }
+  if (best > 1e8f) best = 0;
+  return from + gDown * best;
 }
 
 static void drawPart(const Part& p) {
-  cpVect pos = cpBodyGetPosition(p.b);
-  float a = (float)cpBodyGetAngle(p.b);
+  Vec pos = gW.bodies[p.b].p;
+  float a = gW.bodies[p.b].a;
   if (!isfinite(pos.x) || !isfinite(pos.y) || !isfinite(a)) return;
   if (pos.x < -500 || pos.x > WW + 500 || pos.y < -500 || pos.y > WH + 500) return;
   float x = (float)pos.x * RS, y = (float)pos.y * RS;
@@ -337,7 +379,7 @@ static void drawPart(const Part& p) {
 
 
 // ---------------- MDL6 mesh skinning (paper-doll) ----------------
-// Each vertex follows its segment's Chipmunk part rigidly. Anchors
+// Each vertex follows its segment's physics part rigidly. Anchors
 // and per-region scales were calibrated in tools/skin_check.py
 // (hip line splits the scale: 144 px/unit above, 208.8 below).
 static const int RW = 135, RH = 240;
@@ -473,10 +515,10 @@ static void renderMesh() {
   // per-part transforms
   float pcos[12], psin[12], ppx[12], ppy[12];
   for (int i = 0; i < 12; i++) {
-    cpVect pos = cpBodyGetPosition(gParts[i].b);
-    float a = (float)cpBodyGetAngle(gParts[i].b);
+    Vec pos = gW.bodies[gParts[i].b].p;
+    float a = gW.bodies[gParts[i].b].a;
     pcos[i] = cosf(a); psin[i] = sinf(a);
-    ppx[i] = (float)pos.x; ppy[i] = (float)pos.y;
+    ppx[i] = pos.x; ppy[i] = pos.y;
   }
   for (uint32_t i = 0; i < gNv; i++) {
     int sg = gSeg[i];
@@ -517,7 +559,7 @@ static void render() {
     canvas.setCursor(2, 2);
     canvas.print(otaStatusText());
     canvas.setCursor(2, 12);
-    canvas.printf("v10 tilt %.2f", wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
+    canvas.printf("v10 tilt %.2f", gravTilt());
     canvas.pushSprite(0, 0);
     return;
   }
@@ -530,7 +572,7 @@ static void render() {
   canvas.setCursor(2, 2);
   canvas.print(otaStatusText());
   canvas.setCursor(2, 12);
-  canvas.printf("v10 tilt %.2f", wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
+    canvas.printf("v10 tilt %.2f", gravTilt());
   canvas.pushSprite(0, 0);
 }
 
@@ -561,11 +603,11 @@ void loop() {
 
   otaLoop();
   updateGravity();
-  float tiltNow = fabsf(wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)));
-  float wNow = fabsf((float)cpBodyGetAngularVelocity(gParts[P_TORSO].b));
+  float tiltNow = fabsf(gravTilt());
+  float wNow = fabsf(PB(P_TORSO).w);
   if (gMode == 0) {
     standControl();
-    if (tiltNow > 1.0f && wNow < 0.6f) {
+    if (tiltNow > 1.0f && wNow < 1.2f) {
       if (!gDownMs) gDownMs = now;
       if (now - gDownMs > 500) { enterGetup(now); gDownMs = 0; }
     } else gDownMs = 0;
@@ -584,15 +626,15 @@ void loop() {
     }
   }
   for (auto& j : gJoints)
-    cpDampedRotarySpringSetRestAngle(j.spring, -(j.target));
+    gW.joints[j.j].target = j.target;
   int steps = (int)(frame / DT);
   if (steps > 48) steps = 48;
   for (int i = 0; i < steps; i++) {
-    if (gMode == 1 && gRootTau != 0) cpBodySetTorque(gParts[P_TORSO].b, gRootTau);
-    cpSpaceStep(gSpace, DT);
+    if (gMode == 1 && gRootTau != 0) PB(P_TORSO).tq += gRootTau;
+    gW.step(DT);
   }
   {
-    cpVect tp = cpBodyGetPosition(gParts[P_TORSO].b);
+    Vec tp = PB(P_TORSO).p;
     if (!isfinite(tp.x) || !isfinite(tp.y)) {
       Serial.println("[v10] physics NaN, rebuilding");
       buildWorld();
@@ -604,15 +646,19 @@ void loop() {
   if (M5.BtnA.wasPressed() && gMode == 0) {  // poke: tip the body over
     static int pokeDir = 1;
     pokeDir = -pokeDir;
-    cpBodyApplyImpulseAtLocalPoint(gParts[P_TORSO].b, cpv(2600.0 * pokeDir, -300), cpv(0, -24));
+    {
+      phys::Body& tb = PB(P_TORSO);
+      Vec r = tb.localToWorld(Vec(0, -24)) - tb.p;
+      tb.applyImpulse(gTan * (6000.0f * pokeDir) + gUp * 500.0f, r);
+    }
     Serial.printf("[v10] poke dir=%d\n", pokeDir);
   }
 
   render();
   if (now - logMs > 1000) {
     logMs = now;
-    Serial.printf("[v10] tilt %.3f grav %.0f,%.0f\n", wrapA((float)cpBodyGetAngle(gParts[P_TORSO].b)),
-                  gGrav.x, gGrav.y);
+    Serial.printf("[v10] tilt %.3f w %.2f mode %d hip %.2f knee %.2f tau %.0f grav %.0f,%.0f\n", gravTilt(),
+                  PB(P_TORSO).w, gMode, rel(gJoints[J_HIPL]), rel(gJoints[J_KNEEL]), gRootTau, gGrav.x, gGrav.y);
   }
   delay(16);
 }
