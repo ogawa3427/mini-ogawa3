@@ -203,71 +203,97 @@ static long jsonNum(const String& buf, const char* key) {
   return atol(buf.c_str() + colon + 1);
 }
 
+// NOTE (v9.19 root cause): only ONE WiFiClientSecure may be alive at
+// a time. The device logs showed every HTTPS request made while
+// another TLS client object was still in scope failing with -1
+// (connection failed): pollBoard's client was still alive when doOTA
+// ran, and doOTA's client was alive when the result postHello ran.
+// All network calls below are therefore scoped so the client is
+// destroyed before the next call starts.
 static void doOTA(const String& url) {
   setStatus("OTA...");
   logEvt("ota start %s", url.c_str());
   postHello("updating");
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.begin(client, url);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(30000);
-  int code = http.GET();
-  if (code != 200) {
-    Serial.printf("[ota] download http %d\n", code);
-    char b[24]; snprintf(b, sizeof(b), "dl http %d", code); setStatus(b);
-    logEvt("dl http %d", code);
-    postHello("ota-http-error");
+  int outcome = 0;  // 1 ok, -1 http err, -2 begin ng, -3 write/end ng
+  int httpCode = 0;
+  size_t written = 0;
+  {  // download scope: this TLS client dies at the closing brace
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.begin(client, url);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setTimeout(30000);
+    httpCode = http.GET();
+    if (httpCode != 200) {
+      Serial.printf("[ota] download http %d\n", httpCode);
+      char b[24]; snprintf(b, sizeof(b), "dl http %d", httpCode); setStatus(b);
+      logEvt("dl http %d", httpCode);
+      outcome = -1;
+    } else {
+      int len = http.getSize();
+      if (!Update.begin(len > 0 ? len : UPDATE_SIZE_UNKNOWN)) {
+        setStatus("dl begin ng");
+        logEvt("begin ng err=%d len=%d", Update.getError(), len);
+        outcome = -2;
+      } else {
+        written = Update.writeStream(*http.getStreamPtr());
+        Serial.printf("[ota] wrote %u bytes\n", (unsigned)written);
+        logEvt("wr %u err=%d", (unsigned)written, Update.getError());
+        if (Update.end() && Update.isFinished()) {
+          outcome = 1;
+        } else {
+          char b[32];
+          snprintf(b, sizeof(b), "wr ng e%d w%u", Update.getError(), (unsigned)written);
+          setStatus(b);
+          logEvt("end ng err=%d w=%u", Update.getError(), (unsigned)written);
+          Update.abort();
+          outcome = -3;
+        }
+      }
+    }
     http.end();
-    return;
-  }
-  int len = http.getSize();
-  if (!Update.begin(len > 0 ? len : UPDATE_SIZE_UNKNOWN)) {
-    setStatus("dl begin ng");
-    logEvt("begin ng err=%d len=%d", Update.getError(), len);
-    postHello("ota-nospace");
-    http.end();
-    return;
-  }
-  size_t written = Update.writeStream(*http.getStreamPtr());
-  Serial.printf("[ota] wrote %u bytes\n", (unsigned)written);
-  logEvt("wr %u err=%d", (unsigned)written, Update.getError());
-  http.end();
-  if (Update.end() && Update.isFinished()) {
+  }  // download client destroyed here
+  if (outcome == 1) {
     Serial.println("[ota] update done, rebooting");
     logEvt("ota done, rebooting");
     postLog();
     delay(400);
     ESP.restart();
+  } else if (outcome == -1) {
+    postHello("ota-http-error");
+  } else if (outcome == -2) {
+    postHello("ota-nospace");
+  } else if (outcome == -3) {
+    postHello("ota-write-failed");
   }
-  { char b[32]; snprintf(b, sizeof(b), "wr ng e%d w%u", Update.getError(), (unsigned)written); setStatus(b); }
-  logEvt("end ng err=%d w=%u", Update.getError(), (unsigned)written);
-  postHello("ota-write-failed");
-  Update.abort();
 }
 
 static void pollBoard() {
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.setTimeout(15000);
-  String url = String(kBoardBase) + "/ota";
-  if (!http.begin(client, url)) return;
-  int code = http.GET();
-  if (code != 200) {
-    Serial.printf("[ota] poll http %d\n", code);
-    logEvt("poll http %d", code);
-    char b[24]; snprintf(b, sizeof(b), "poll http %d", code); setStatus(b);
+  long v = -1;
+  String fwUrl, key;
+  {  // poll scope: this TLS client dies before doOTA() is called
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(15000);
+    String url = String(kBoardBase) + "/ota";
+    if (!http.begin(client, url)) return;
+    int code = http.GET();
+    if (code != 200) {
+      Serial.printf("[ota] poll http %d\n", code);
+      logEvt("poll http %d", code);
+      char b[24]; snprintf(b, sizeof(b), "poll http %d", code); setStatus(b);
+      http.end();
+      return;
+    }
+    String body = http.getString();
     http.end();
-    return;
-  }
-  String body = http.getString();
-  http.end();
-  long v = jsonNum(body, "v");
-  if (v < 0) setStatus("poll parse ng");
-  String fwUrl = jsonStr(body, "url");
-  String key = jsonStr(body, "k");
+    v = jsonNum(body, "v");
+    if (v < 0) setStatus("poll parse ng");
+    fwUrl = jsonStr(body, "url");
+    key = jsonStr(body, "k");
+  }  // poll client destroyed here
   if (v != FW_VERSION) logEvt("poll v=%ld key_ok=%d urllen=%d", v, key == kPayloadKey ? 1 : 0, fwUrl.length());
   if (v > FW_VERSION && fwUrl.length() > 10 && key == kPayloadKey) {
     Serial.printf("[ota] announcement v=%ld -> updating\n", v);
