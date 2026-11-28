@@ -723,6 +723,7 @@ void loop() {
   static float armSwLS = 0, armSwLV = 0, armSwRS = 0, armSwRV = 0;
   static float armRaLS = 0, armRaLV = 0, armRaRS = 0, armRaRV = 0;
   static float legSwLS = 0, legSwLV = 0, legSwRS = 0, legSwRV = 0;
+  static float walkYawS = 0, walkYawV = 0, walkFaceT = 0;  // face the walk direction
   static int bhvState = 0;  // 0 idle, 1 walk, 2 exercise
   static uint32_t bhvStateAt = 0, calmSince = 0, nextActionAt = 0, lookAt = 0;
   static float walkTX = 0, walkTY = 0, stepPhase = 0, lookYaw = 0;
@@ -738,6 +739,7 @@ void loop() {
     bhvHeadYaw = 0; bhvHeadRoll = 0; bhvHeadPitch = 0;
     exBob = 0; exRoll = 0; exSquash = 0; walkBob = 0;
     gBhvFX = 0; gBhvFY = 0;
+    walkFaceT = 0;
     if (bhvState != 0) {  // abort check with state-aware thresholds (walking is fast by design)
       float spd = fabsf(physVX) + fabsf(physVY);
       bool ok = grounded && !stunned && !getupActive &&
@@ -775,6 +777,9 @@ void loop() {
         float des = d * 1.4f; if (des > 62) des = 62;
         float cv = physVX * ux + physVY * uy;
         gBhvFX = ux * (des - cv) * 3.2f; gBhvFY = uy * (des - cv) * 3.2f;
+        // face the walk direction: side of the target along the body's right axis
+        float side = ux * cosf(bAng) + uy * sinf(bAng);
+        walkFaceT = side >= 0 ? 1.45f : -1.45f;
         stepPhase += fabsf(cv) * dt * 0.115f;
         walkBob = -fabsf(sinf(stepPhase)) * 0.011f;  // body dips when the legs split
         bhvHeadYaw = lookYaw * 0.4f;
@@ -861,7 +866,10 @@ void loop() {
       legSwLV += (90 * (lgTL - legSwLS) - 13 * legSwLV) * h;
       legSwRV += (90 * (lgTR - legSwRS) - 13 * legSwRV) * h;
       legSwLS += legSwLV * h; legSwRS += legSwRV * h;
+      walkYawV += (45 * (walkFaceT - walkYawS) - 10 * walkYawV) * h;
+      walkYawS += walkYawV * h;
     }
+    if (!isfinite(walkYawS) || !isfinite(walkYawV)) { walkYawS = 0; walkYawV = 0; }
     if (!isfinite(armSwLS) || !isfinite(armSwLV)) { armSwLS = 0; armSwLV = 0; }
     if (!isfinite(armSwRS) || !isfinite(armSwRV)) { armSwRS = 0; armSwRV = 0; }
     if (!isfinite(armRaLS) || !isfinite(armRaLV)) { armRaLS = 0; armRaLV = 0; }
@@ -884,7 +892,7 @@ void loop() {
     gSquash = squashS < -0.08f ? -0.08f : (squashS > 0.22f ? 0.22f : squashS);
   }
 
-  float angle = imuYaw * 0.6f + sinf(t0 * 0.00035f) * 0.05f;
+  float angle = imuYaw * 0.6f + sinf(t0 * 0.00035f) * 0.05f + walkYawS;
   float tilt = 0.08f + imuPitch + (speaking ? sinf(t0 * 0.013f) * 0.03f : 0);
   float bob = sinf(t0 * 0.0011f) * 0.006f + (speaking ? sinf(t0 * 0.02f) * 0.004f : 0) + walkBob + exBob;
   float flailRoll = sinf(t0 * 0.050f) * 0.32f * flailAmt;        // panic wobble

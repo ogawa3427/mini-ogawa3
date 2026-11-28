@@ -61,12 +61,12 @@ def weights(verts):
 # ---------- springs (firmware constants, sdt clamp 0.06, 3 substeps) ----------
 class Springs:
     def __init__(self):
-        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0, lgL=0.0, lgR=0.0)
+        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0, lgL=0.0, lgR=0.0, wy=0.0)
         self.v = dict(self.s)
     def step(self, tgt, dt=0.1):
         K = dict(hR=(80, 13), hY=(70, 11), hP=(80, 13), sq=(180, 20),
                  swL=(90, 13), swR=(90, 13), raL=(70, 12), raR=(70, 12),
-                 lgL=(90, 13), lgR=(90, 13))
+                 lgL=(90, 13), lgR=(90, 13), wy=(45, 10))
         sdt = min(dt, 0.06)
         for _ in range(3):
             h = sdt / 3
@@ -230,13 +230,14 @@ def walk_frames(verts, tris, hw, aw, lw):
             speed = 80 * 6 * u * (1 - u) / 3.5
             phase += speed * 0.115 * 0.1
             s = np.sin(phase)
-            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-s * 0.38, lgR=s * 0.38, hY=0.08 * np.sin(phase * 0.5))
+            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-s * 0.38, lgR=s * 0.38, hY=0.08 * np.sin(phase * 0.5), wy=1.45)
             body['bob'] = -abs(np.sin(phase)) * 0.011
             body['roll'] = 0.035 * np.sin(phase)
         else:
             body['offX'] = 40
         body['bob'] += np.sin(t * 1.1) * 0.006
         s = spr.step(tgt)
+        body['yaw'] = s['wy']
         out.append((render(verts, tris, hw, aw, lw, s, body), 'WALK'))
     return out
 
