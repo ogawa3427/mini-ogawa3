@@ -80,10 +80,12 @@ struct Model {
 static Model gModel;
 static uint8_t* gHeadW = nullptr;  // per-vertex head weight 0..255 (defined again below with the other head globals)
 static int16_t* gArmW = nullptr;   // per-vertex arm weight: sign = side (L-/R+), magnitude 0..255
+static int16_t* gLegW = nullptr;   // per-vertex leg weight (same encoding, MDL4)
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
-  bool mdl3 = memcmp(p, "MDL3", 4) == 0;
+  bool mdl4 = memcmp(p, "MDL4", 4) == 0;
+  bool mdl3 = mdl4 || memcmp(p, "MDL3", 4) == 0;
   if (!mdl3 && memcmp(p, "MDL2", 4) != 0) return false;
   memcpy(&gModel.nv, p + 4, 4);
   memcpy(&gModel.nt, p + 8, 4);
@@ -120,6 +122,15 @@ static bool loadModel() {
       gArmW[i] = (int16_t)((lx < 0 ? -w : w) * 255);
     }
   }
+  gLegW = (int16_t*)malloc(gModel.nv * 2);
+  if (gLegW) {
+    if (mdl4) {
+      const int8_t* lw4 = (const int8_t*)(gModel.tris + gModel.nt * 14 + gModel.nv);
+      for (uint32_t i = 0; i < gModel.nv; i++) gLegW[i] = (int16_t)lw4[i] * 2;
+    } else {
+      for (uint32_t i = 0; i < gModel.nv; i++) gLegW[i] = 0;
+    }
+  }
   return true;
   // tri stride is 14 bytes (see struct comment)
 }
@@ -134,6 +145,7 @@ static float* proj = nullptr;  // sx, sy, zv per vertex
 static float gHeadRoll = 0, gHeadYaw = 0, gHeadPitch = 0, gSquash = 0;
 static float gArmSwingL = 0, gArmSwingR = 0;  // forward/back swing around the shoulder (rad)
 static float gArmRaiseL = 0, gArmRaiseR = 0;  // sideways raise amount (rad, positive = up)
+static float gLegSwingL = 0, gLegSwingR = 0;  // forward/back swing around the hip (rad)
 static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
 #define NECK_Y 0.13f
 static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
@@ -275,6 +287,17 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
       y = -0.445f + (y + 0.445f) * (1.0f - gSquash);
       float sxz = 1.0f + gSquash * 0.45f;
       x *= sxz; z *= sxz;
+    }
+    int16_t lw = gLegW ? gLegW[i] : 0;
+    if (lw) {  // rotate the leg around the hip pivot
+      bool left = lw < 0;
+      float wf = (left ? -lw : lw) * (1.0f / 255.0f);
+      float pivX = left ? -0.053f : 0.037f;
+      float px = x - pivX, py = y + 0.16f, pz = z;
+      float sa = (left ? gLegSwingL : gLegSwingR) * wf, cs = cosf(sa), sn = sinf(sa);
+      x = px + pivX;
+      y = py * cs - pz * sn - 0.16f;
+      z = py * sn + pz * cs;
     }
     int16_t aw = gArmW ? gArmW[i] : 0;
     if (aw) {  // rotate the arm around the shoulder pivot
@@ -699,6 +722,7 @@ void loop() {
   static float squashS = 0, squashV = 0;
   static float armSwLS = 0, armSwLV = 0, armSwRS = 0, armSwRV = 0;
   static float armRaLS = 0, armRaLV = 0, armRaRS = 0, armRaRV = 0;
+  static float legSwLS = 0, legSwLV = 0, legSwRS = 0, legSwRV = 0;
   static int bhvState = 0;  // 0 idle, 1 walk, 2 exercise
   static uint32_t bhvStateAt = 0, calmSince = 0, nextActionAt = 0, lookAt = 0;
   static float walkTX = 0, walkTY = 0, stepPhase = 0, lookYaw = 0;
@@ -752,7 +776,7 @@ void loop() {
         float cv = physVX * ux + physVY * uy;
         gBhvFX = ux * (des - cv) * 3.2f; gBhvFY = uy * (des - cv) * 3.2f;
         stepPhase += fabsf(cv) * dt * 0.115f;
-        walkBob = fabsf(sinf(stepPhase)) * 0.011f;
+        walkBob = -fabsf(sinf(stepPhase)) * 0.011f;  // body dips when the legs split
         bhvHeadYaw = lookYaw * 0.4f;
       }
     } else if (bhvState == 2) {
@@ -807,6 +831,18 @@ void loop() {
       else if (et < 7.6f && et >= 5.6f) { float s = sinf((et - 5.6f) / 0.36f * 3.14159f) * 0.5f; swTL = s; swTR = -s; }  // marching
       else if (et >= 7.6f && et < 9.0f) { float k = sinf((et - 7.6f) / 1.4f * 3.14159f); raTL = raTR = 1.15f * k; }      // deep breath
     }
+    // leg targets: contralateral gait when walking, alternating march
+    float lgTL = 0, lgTR = 0;
+    if (bhvState == 1) {
+      float s = sinf(stepPhase) * 0.38f;
+      lgTL = -s; lgTR = s;
+    } else if (bhvState == 2) {
+      float et = (t0 - bhvStateAt) * 0.001f;
+      if (et >= 5.6f && et < 7.6f) {
+        float s = sinf((et - 5.6f) / 0.36f * 3.14159f) * 0.5f;
+        lgTL = s; lgTR = -s;
+      }
+    }
     float sdt = dt > 0.06f ? 0.06f : dt;
     for (int s = 0; s < 3; s++) {
       float h = sdt / 3;
@@ -822,13 +858,19 @@ void loop() {
       armRaRV += (70 * (raTR - armRaRS) - 12 * armRaRV) * h;
       armSwLS += armSwLV * h; armSwRS += armSwRV * h;
       armRaLS += armRaLV * h; armRaRS += armRaRV * h;
+      legSwLV += (90 * (lgTL - legSwLS) - 13 * legSwLV) * h;
+      legSwRV += (90 * (lgTR - legSwRS) - 13 * legSwRV) * h;
+      legSwLS += legSwLV * h; legSwRS += legSwRV * h;
     }
     if (!isfinite(armSwLS) || !isfinite(armSwLV)) { armSwLS = 0; armSwLV = 0; }
     if (!isfinite(armSwRS) || !isfinite(armSwRV)) { armSwRS = 0; armSwRV = 0; }
     if (!isfinite(armRaLS) || !isfinite(armRaLV)) { armRaLS = 0; armRaLV = 0; }
     if (!isfinite(armRaRS) || !isfinite(armRaRV)) { armRaRS = 0; armRaRV = 0; }
+    if (!isfinite(legSwLS) || !isfinite(legSwLV)) { legSwLS = 0; legSwLV = 0; }
+    if (!isfinite(legSwRS) || !isfinite(legSwRV)) { legSwRS = 0; legSwRV = 0; }
     gArmSwingL = armSwLS; gArmSwingR = armSwRS;
     gArmRaiseL = armRaLS; gArmRaiseR = armRaRS;
+    gLegSwingL = legSwLS; gLegSwingR = legSwRS;
     if (!isfinite(headRollS) || !isfinite(headRollV)) { headRollS = 0; headRollV = 0; }
     if (!isfinite(headYawS) || !isfinite(headYawV)) { headYawS = 0; headYawV = 0; }
     if (!isfinite(headPitchS) || !isfinite(headPitchV)) { headPitchS = 0; headPitchV = 0; }

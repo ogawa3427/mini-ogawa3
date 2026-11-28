@@ -20,12 +20,13 @@ NECK_Y = 0.13
 SH_X, SH_Y = 0.115, 0.10
 
 # ---------- model ----------
-ARM_W = None  # baked weights from MDL3, if present
+ARM_W = None  # baked weights from MDL3+, if present
+LEG_W = None  # baked weights from MDL4, if present
 
 def load(path):
-    global ARM_W
+    global ARM_W, LEG_W
     d = open(path, 'rb').read()
-    assert d[:4] in (b'MDL2', b'MDL3')
+    assert d[:4] in (b'MDL2', b'MDL3', b'MDL4')
     nv, nt = struct.unpack('<II', d[4:12])
     inv, = struct.unpack('<f', d[24:28])
     verts = np.frombuffer(d[28:28 + nv * 6], dtype='<i2').astype(np.float32).reshape(nv, 3) * inv
@@ -36,31 +37,36 @@ def load(path):
         i0, i1, i2, col = struct.unpack('<HHHH', t[:8])
         n = np.array([np.int8(t[8]), np.int8(t[9]), np.int8(t[10])], dtype=np.float32) / 127.0
         tris.append((i0, i1, i2, col, n, t[11] & 1, t[12]))
-    if d[:4] == b'MDL3':
+    if d[:4] in (b'MDL3', b'MDL4'):
         off = base + nt * 14
         ARM_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
+    if d[:4] == b'MDL4':
+        off = base + nt * 14 + nv
+        LEG_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
     return verts, tris
 
 def weights(verts):
     y = verts[:, 1]
     hw = np.clip((y - 0.08) / 0.10, 0, 1)
+    lw = LEG_W.copy() if LEG_W is not None else np.zeros(len(verts), dtype=np.float32)
     if ARM_W is not None:
-        return hw.astype(np.float32), ARM_W.copy()
+        return hw.astype(np.float32), ARM_W.copy(), lw
     ax = np.abs(verts[:, 0])
     wx = np.clip((ax - 0.095) / 0.04, 0, 1)
     wyT = np.clip((0.18 - y) / 0.05, 0, 1)
     wyB = np.clip((y + 0.24) / 0.04, 0, 1)
     aw = wx * wyT * wyB * np.sign(verts[:, 0])
-    return hw.astype(np.float32), aw.astype(np.float32)
+    return hw.astype(np.float32), aw.astype(np.float32), lw
 
 # ---------- springs (firmware constants, sdt clamp 0.06, 3 substeps) ----------
 class Springs:
     def __init__(self):
-        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0)
+        self.s = dict(hR=0.0, hY=0.0, hP=0.0, sq=0.0, swL=0.0, swR=0.0, raL=0.0, raR=0.0, lgL=0.0, lgR=0.0)
         self.v = dict(self.s)
     def step(self, tgt, dt=0.1):
         K = dict(hR=(80, 13), hY=(70, 11), hP=(80, 13), sq=(180, 20),
-                 swL=(90, 13), swR=(90, 13), raL=(70, 12), raR=(70, 12))
+                 swL=(90, 13), swR=(90, 13), raL=(70, 12), raR=(70, 12),
+                 lgL=(90, 13), lgR=(90, 13))
         sdt = min(dt, 0.06)
         for _ in range(3):
             h = sdt / 3
@@ -70,13 +76,23 @@ class Springs:
         return self.s
 
 # ---------- renderer ----------
-def render(verts, tris, hw, aw, spr, body):
+def render(verts, tris, hw, aw, lw, spr, body):
     x = verts[:, 0].copy(); y = verts[:, 1].copy(); z = verts[:, 2].copy()
     y = y + body['bob']
     sq = spr['sq']
     if sq != 0:
         y = -0.445 + (y + 0.445) * (1 - sq)
         x = x * (1 + sq * 0.45); z = z * (1 + sq * 0.45)
+    # legs
+    for side, lgk, piv in ((-1, 'lgL', -0.053), (1, 'lgR', 0.037)):
+        m = (np.sign(lw) == side) & (lw != 0)
+        if not m.any(): continue
+        wf = np.abs(lw[m])
+        px = x[m] - piv; py = y[m] + 0.16; pz = z[m]
+        sa = spr.get(lgk, 0.0) * wf; cs, sn = np.cos(sa), np.sin(sa)
+        x[m] = px + piv
+        y[m] = py * cs - pz * sn - 0.16
+        z[m] = py * sn + pz * cs
     # arms
     for side, swk, rak in ((-1, 'swL', 'raL'), (1, 'swR', 'raR')):
         m = (np.sign(aw) == side) & (aw != 0)
@@ -171,7 +187,7 @@ def render(verts, tris, hw, aw, spr, body):
 def base_body():
     return dict(offX=0.0, offY=62.0, roll=0.0, yaw=0.0, tilt=0.08, bob=0.0)
 
-def exercise_frames(verts, tris, hw, aw):
+def exercise_frames(verts, tris, hw, aw, lw):
     spr = Springs(); out = []
     for f in range(90):
         t = f * 0.1; et = t
@@ -192,15 +208,15 @@ def exercise_frames(verts, tris, hw, aw):
             body['bob'] += abs(np.sin(p * np.pi)) * 0.010
             body['roll'] = np.sin(p * np.pi) * 0.045
             s = np.sin(p * np.pi) * 0.5
-            tgt = dict(swL=s, swR=-s); cap = 'MARCHING'
+            tgt = dict(swL=s, swR=-s, lgL=s, lgR=-s); cap = 'MARCHING'
         else:
             k = np.sin((et - 7.6) / 1.4 * np.pi)
             tgt = dict(hP=-0.05, sq=-0.025 * (1 - (et - 7.6) / 1.4), raL=1.15 * k, raR=1.15 * k); cap = 'DEEP BREATH'
         s = spr.step(tgt)
-        out.append((render(verts, tris, hw, aw, s, body), 'EXERCISE - ' + cap))
+        out.append((render(verts, tris, hw, aw, lw, s, body), 'EXERCISE - ' + cap))
     return out
 
-def walk_frames(verts, tris, hw, aw):
+def walk_frames(verts, tris, hw, aw, lw):
     spr = Springs(); out = []
     phase = 0.0
     for f in range(50):
@@ -214,17 +230,17 @@ def walk_frames(verts, tris, hw, aw):
             speed = 80 * 6 * u * (1 - u) / 3.5
             phase += speed * 0.115 * 0.1
             s = np.sin(phase)
-            tgt = dict(swL=s * 0.45, swR=-s * 0.45, hY=0.08 * np.sin(phase * 0.5))
-            body['bob'] = abs(np.sin(phase)) * 0.011
+            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-s * 0.38, lgR=s * 0.38, hY=0.08 * np.sin(phase * 0.5))
+            body['bob'] = -abs(np.sin(phase)) * 0.011
             body['roll'] = 0.035 * np.sin(phase)
         else:
             body['offX'] = 40
         body['bob'] += np.sin(t * 1.1) * 0.006
         s = spr.step(tgt)
-        out.append((render(verts, tris, hw, aw, s, body), 'WALK'))
+        out.append((render(verts, tris, hw, aw, lw, s, body), 'WALK'))
     return out
 
-def fall_frames(verts, tris, hw, aw):
+def fall_frames(verts, tris, hw, aw, lw):
     spr = Springs(); out = []
     for f in range(55):
         t = f * 0.1
@@ -261,7 +277,7 @@ def fall_frames(verts, tris, hw, aw):
         else:
             cap = 'STAND'
         s = spr.step(tgt)
-        out.append((render(verts, tris, hw, aw, s, body), 'FALL - ' + cap))
+        out.append((render(verts, tris, hw, aw, lw, s, body), 'FALL - ' + cap))
     return out
 
 def save_gif(frames, path):
@@ -279,11 +295,11 @@ def main():
     mdl, outdir = sys.argv[1], sys.argv[2]
     os.makedirs(outdir, exist_ok=True)
     verts, tris = load(mdl)
-    hw, aw = weights(verts)
+    hw, aw, lw = weights(verts)
     print('model:', len(verts), 'verts,', len(tris), 'tris')
-    save_gif(exercise_frames(verts, tris, hw, aw), os.path.join(outdir, 'motion_exercise.gif'))
-    save_gif(walk_frames(verts, tris, hw, aw), os.path.join(outdir, 'motion_walk.gif'))
-    save_gif(fall_frames(verts, tris, hw, aw), os.path.join(outdir, 'motion_fall.gif'))
+    save_gif(exercise_frames(verts, tris, hw, aw, lw), os.path.join(outdir, 'motion_exercise.gif'))
+    save_gif(walk_frames(verts, tris, hw, aw, lw), os.path.join(outdir, 'motion_walk.gif'))
+    save_gif(fall_frames(verts, tris, hw, aw, lw), os.path.join(outdir, 'motion_fall.gif'))
 
 if __name__ == '__main__':
     main()
