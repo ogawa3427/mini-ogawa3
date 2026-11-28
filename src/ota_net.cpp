@@ -166,14 +166,14 @@ static void doOTA(const String& url) {
   int code = http.GET();
   if (code != 200) {
     Serial.printf("[ota] download http %d\n", code);
-    setStatus("OTA err");
+    char b[24]; snprintf(b, sizeof(b), "dl http %d", code); setStatus(b);
     postHello("ota-http-error");
     http.end();
     return;
   }
   int len = http.getSize();
   if (!Update.begin(len > 0 ? len : UPDATE_SIZE_UNKNOWN)) {
-    setStatus("OTA err");
+    setStatus("dl begin ng");
     postHello("ota-nospace");
     http.end();
     return;
@@ -186,7 +186,7 @@ static void doOTA(const String& url) {
     delay(400);
     ESP.restart();
   }
-  setStatus("OTA err");
+  { char b[32]; snprintf(b, sizeof(b), "wr ng e%d w%u", Update.getError(), (unsigned)written); setStatus(b); }
   postHello("ota-write-failed");
   Update.abort();
 }
@@ -201,12 +201,14 @@ static void pollBoard() {
   int code = http.GET();
   if (code != 200) {
     Serial.printf("[ota] poll http %d\n", code);
+    char b[24]; snprintf(b, sizeof(b), "poll http %d", code); setStatus(b);
     http.end();
     return;
   }
   String body = http.getString();
   http.end();
   long v = jsonNum(body, "v");
+  if (v < 0) setStatus("poll parse ng");
   String fwUrl = jsonStr(body, "url");
   String key = jsonStr(body, "k");
   if (v > FW_VERSION && fwUrl.length() > 10 && key == kPayloadKey) {
