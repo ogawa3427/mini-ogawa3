@@ -20,9 +20,12 @@ NECK_Y = 0.13
 SH_X, SH_Y = 0.115, 0.10
 
 # ---------- model ----------
+ARM_W = None  # baked weights from MDL3, if present
+
 def load(path):
+    global ARM_W
     d = open(path, 'rb').read()
-    assert d[:4] == b'MDL2'
+    assert d[:4] in (b'MDL2', b'MDL3')
     nv, nt = struct.unpack('<II', d[4:12])
     inv, = struct.unpack('<f', d[24:28])
     verts = np.frombuffer(d[28:28 + nv * 6], dtype='<i2').astype(np.float32).reshape(nv, 3) * inv
@@ -33,11 +36,16 @@ def load(path):
         i0, i1, i2, col = struct.unpack('<HHHH', t[:8])
         n = np.array([np.int8(t[8]), np.int8(t[9]), np.int8(t[10])], dtype=np.float32) / 127.0
         tris.append((i0, i1, i2, col, n, t[11] & 1, t[12]))
+    if d[:4] == b'MDL3':
+        off = base + nt * 14
+        ARM_W = np.frombuffer(d[off:off + nv], dtype=np.int8).astype(np.float32) / 127.0
     return verts, tris
 
 def weights(verts):
     y = verts[:, 1]
     hw = np.clip((y - 0.08) / 0.10, 0, 1)
+    if ARM_W is not None:
+        return hw.astype(np.float32), ARM_W.copy()
     ax = np.abs(verts[:, 0])
     wx = np.clip((ax - 0.095) / 0.04, 0, 1)
     wyT = np.clip((0.18 - y) / 0.05, 0, 1)

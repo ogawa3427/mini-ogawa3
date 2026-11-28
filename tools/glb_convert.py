@@ -85,6 +85,7 @@ def main():
 
     verts = []          # world-space float positions
     tris = []           # (i0, i1, i2, color565, nx, ny, nz)
+    prims_meta = []     # (base, count, rgba_linear, world bbox lo, hi) for arm labeling
     for ni, n in enumerate(nodes):
         if "mesh" not in n:
             continue
@@ -95,6 +96,9 @@ def main():
             pos = pos @ m[:3, :3].T + m[:3, 3]
             base = len(verts)
             verts.extend(pos.tolist())
+            _mat = js["materials"][prim["material"]] if "material" in prim else {}
+            _rgba = _mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
+            prims_meta.append((base, len(pos), _rgba, pos.min(axis=0), pos.max(axis=0)))
             if "indices" in prim:
                 idx = accessor(js, bin_chunk, prim["indices"]).astype(np.int64)
             else:
@@ -113,6 +117,20 @@ def main():
                 tris.append((base + a, base + b, base + c, color,
                              int(round(nrm[0] * 127)), int(round(nrm[1] * 127)), int(round(nrm[2] * 127)), dbl, alpha8))
     V = np.array(verts)
+    # --- arm labeling (MDL3): arms are whole meshes (sleeves + hands).
+    # Position-based weights split sleeve vs skin by |x| and produced a
+    # "ghost arm" artifact, so label by mesh color + bbox instead.
+    arm_side = np.zeros(len(V), dtype=np.int64)  # -1 left, +1 right, 0 none
+    _bc = (V.min(axis=0) + V.max(axis=0)) / 2
+    for (base, count, rgba, lo, hi) in prims_meta:
+        c = (lo + hi) / 2 - _bc
+        size = hi - lo
+        r, g, b = rgba[0], rgba[1], rgba[2]
+        sleeve = b >= 0.85 and r <= 0.65 and abs(c[0]) >= 0.10 and -0.16 <= c[1] <= 0.08 and size[1] >= 0.03
+        hand = r >= 0.9 and 0.7 <= g <= 0.85 and b >= 0.75 and abs(c[0]) >= 0.10 and c[1] <= -0.10
+        if sleeve or hand:
+            arm_side[base:base + count] = 1 if c[0] > 0 else -1
+    print(f"arm verts labeled: {(arm_side != 0).sum()}")
     if CELL > 0:
         # Vertex-clustering decimation: merge verts sharing a grid cell
         # (representative = centroid), drop degenerate tris, recompute normals.
@@ -124,10 +142,15 @@ def main():
             clusters.setdefault(k, []).append(i)
         remap = np.zeros(len(V), dtype=np.int64)
         new_verts = []
+        new_arm = []
         for k, members in clusters.items():
             remap[members] = len(new_verts)
             new_verts.append(V[members].mean(axis=0))
+            sides = arm_side[members]
+            nz = sides[sides != 0]
+            new_arm.append(int(nz[0]) if len(nz) else 0)
         V = np.array(new_verts)
+        arm_side = np.array(new_arm, dtype=np.int64)
         NV = np.array(V)
         new_tris = []
         for (a, b, c, color, _nx, _ny, _nz, dbl, alpha8) in tris:
@@ -148,14 +171,20 @@ def main():
     scale = (hi - lo).max() / 2.0
     q = np.round((V - center) / scale * 32767).astype(np.int16)
 
+    # per-vertex arm weight (int8): side * shoulder fade * 127
+    local_y = V[:, 1] - center[1]
+    fade = np.clip((0.14 - local_y) / 0.08, 0, 1)
+    arm_w = (arm_side * fade * 127).astype(np.int8)
+
     with open(OUT_BIN, "wb") as f:
-        f.write(b"MDL2")
+        f.write(b"MDL3")
         f.write(struct.pack("<II", len(q), len(tris)))
         f.write(struct.pack("<3f", *center))
         f.write(struct.pack("<f", scale / 32767.0))
         f.write(q.astype("<i2").tobytes())
         for t in tris:
             f.write(struct.pack("<3H H 3b B B B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], 0))
+        f.write(arm_w.tobytes())
 
     raw = open(OUT_BIN, "rb").read()
     with open(OUT_H, "w") as f:

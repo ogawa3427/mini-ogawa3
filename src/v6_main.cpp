@@ -83,7 +83,8 @@ static int16_t* gArmW = nullptr;   // per-vertex arm weight: sign = side (L-/R+)
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
-  if (memcmp(p, "MDL2", 4) != 0) return false;
+  bool mdl3 = memcmp(p, "MDL3", 4) == 0;
+  if (!mdl3 && memcmp(p, "MDL2", 4) != 0) return false;
   memcpy(&gModel.nv, p + 4, 4);
   memcpy(&gModel.nt, p + 8, 4);
   memcpy(gModel.center, p + 12, 12);
@@ -100,7 +101,12 @@ static bool loadModel() {
     }
   }
   gArmW = (int16_t*)malloc(gModel.nv * 2);
-  if (gArmW) {
+  if (gArmW && mdl3) {
+    // MDL3: per-vertex arm weights baked by the converter (whole-mesh
+    // labeling; position-based weights split sleeve/skin -> ghost arm)
+    const int8_t* aw3 = (const int8_t*)(gModel.tris + gModel.nt * 14);
+    for (uint32_t i = 0; i < gModel.nv; i++) gArmW[i] = (int16_t)aw3[i] * 2;
+  } else if (gArmW) {
     for (uint32_t i = 0; i < gModel.nv; i++) {
       float lx = gModel.verts[i * 3 + 0] * gModel.invScale;
       float ly = gModel.verts[i * 3 + 1] * gModel.invScale;
