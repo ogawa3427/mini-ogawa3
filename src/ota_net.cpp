@@ -9,6 +9,8 @@
 #include <Preferences.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <stdarg.h>
+#include <esp_system.h>
 #include <vector>
 
 // The board: a Cloudflare Worker on the user's account (see
@@ -26,10 +28,13 @@ static char gStatus[40] = "wifi...";
 static int gDiscReason = 0;
 static bool gApFound = false;
 
+static void logEvt(const char* fmt, ...);
+
 static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     gDiscReason = info.wifi_sta_disconnected.reason;
     Serial.printf("[ota] wifi disconnected, reason %d\n", gDiscReason);
+    logEvt("wifi disc reason %d", gDiscReason);
   }
 }
 
@@ -38,6 +43,49 @@ static void setStatus(const char* s) {
 }
 
 const char* otaStatusText() { return gStatus; }
+
+// --- remote log: ring buffer of event lines, POSTed to the board
+// (/log -> KV) every ~15 s while online, so failures are visible
+// without a serial cable. ---
+static char gLogBuf[4096];
+static size_t gLogLen = 0;
+static bool gLogDirty = false;
+static uint32_t gLogPostAt = 0;
+
+static void logEvt(const char* fmt, ...) {
+  char line[192];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  char stamped[224];
+  int m = snprintf(stamped, sizeof(stamped), "[%lu] %s\n",
+                   (unsigned long)millis(), line);
+  if (m <= 0 || (size_t)m >= sizeof(gLogBuf)) return;
+  if (gLogLen + (size_t)m >= sizeof(gLogBuf)) {
+    size_t keep = gLogLen / 2;
+    memmove(gLogBuf, gLogBuf + (gLogLen - keep), keep);
+    gLogLen = keep;
+  }
+  memcpy(gLogBuf + gLogLen, stamped, m);
+  gLogLen += m;
+  gLogDirty = true;
+}
+
+static void postLog() {
+  if (!gLogDirty || gLogLen == 0) return;
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+  String url = String(kBoardBase) + "/log";
+  if (http.begin(client, url)) {
+    http.addHeader("Content-Type", "text/plain");
+    int code = http.POST((uint8_t*)gLogBuf, gLogLen);
+    Serial.printf("[ota] log post -> http %d (%u bytes)\n", code, (unsigned)gLogLen);
+    http.end();
+    if (code == 200) { gLogLen = 0; gLogDirty = false; }
+  }
+}
 
 static void postHello(const char* note) {
   WiFiClientSecure client;
@@ -52,6 +100,7 @@ static void postHello(const char* note) {
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(body);
     Serial.printf("[ota] hello(%s) -> http %d\n", note, code);
+    if (strcmp(note, "online") != 0) logEvt("hello %s -> %d", note, code);
     http.end();
   }
 }
@@ -156,6 +205,7 @@ static long jsonNum(const String& buf, const char* key) {
 
 static void doOTA(const String& url) {
   setStatus("OTA...");
+  logEvt("ota start %s", url.c_str());
   postHello("updating");
   WiFiClientSecure client;
   client.setInsecure();
@@ -167,6 +217,7 @@ static void doOTA(const String& url) {
   if (code != 200) {
     Serial.printf("[ota] download http %d\n", code);
     char b[24]; snprintf(b, sizeof(b), "dl http %d", code); setStatus(b);
+    logEvt("dl http %d", code);
     postHello("ota-http-error");
     http.end();
     return;
@@ -174,19 +225,24 @@ static void doOTA(const String& url) {
   int len = http.getSize();
   if (!Update.begin(len > 0 ? len : UPDATE_SIZE_UNKNOWN)) {
     setStatus("dl begin ng");
+    logEvt("begin ng err=%d len=%d", Update.getError(), len);
     postHello("ota-nospace");
     http.end();
     return;
   }
   size_t written = Update.writeStream(*http.getStreamPtr());
   Serial.printf("[ota] wrote %u bytes\n", (unsigned)written);
+  logEvt("wr %u err=%d", (unsigned)written, Update.getError());
   http.end();
   if (Update.end() && Update.isFinished()) {
     Serial.println("[ota] update done, rebooting");
+    logEvt("ota done, rebooting");
+    postLog();
     delay(400);
     ESP.restart();
   }
   { char b[32]; snprintf(b, sizeof(b), "wr ng e%d w%u", Update.getError(), (unsigned)written); setStatus(b); }
+  logEvt("end ng err=%d w=%u", Update.getError(), (unsigned)written);
   postHello("ota-write-failed");
   Update.abort();
 }
@@ -201,6 +257,7 @@ static void pollBoard() {
   int code = http.GET();
   if (code != 200) {
     Serial.printf("[ota] poll http %d\n", code);
+    logEvt("poll http %d", code);
     char b[24]; snprintf(b, sizeof(b), "poll http %d", code); setStatus(b);
     http.end();
     return;
@@ -211,6 +268,7 @@ static void pollBoard() {
   if (v < 0) setStatus("poll parse ng");
   String fwUrl = jsonStr(body, "url");
   String key = jsonStr(body, "k");
+  if (v != FW_VERSION) logEvt("poll v=%ld key_ok=%d urllen=%d", v, key == kPayloadKey ? 1 : 0, fwUrl.length());
   if (v > FW_VERSION && fwUrl.length() > 10 && key == kPayloadKey) {
     Serial.printf("[ota] announcement v=%ld -> updating\n", v);
     doOTA(fwUrl);
@@ -219,6 +277,7 @@ static void pollBoard() {
 
 void otaSetup() {
   setStatus("wifi...");
+  logEvt("boot fw=%d reset=%d", FW_VERSION, (int)esp_reset_reason());
   Preferences p;
   p.begin("wificfg", true);
   gSsid = p.getString("ssid", "");
@@ -277,6 +336,7 @@ void otaLoop() {
   }
   if (!gOnline) {
     gOnline = true;
+    logEvt("wifi ok ip=%s", WiFi.localIP().toString().c_str());
     setStatus("wifi ok");
     Serial.printf("[ota] wifi connected, ip %s\n", WiFi.localIP().toString().c_str());
     postHello("online");
@@ -285,6 +345,10 @@ void otaLoop() {
   if (millis() - gLastPoll > 30000) {
     gLastPoll = millis();
     pollBoard();
+  }
+  if (gLogDirty && millis() - gLogPostAt > 15000) {
+    gLogPostAt = millis();
+    postLog();
   }
 }
 
