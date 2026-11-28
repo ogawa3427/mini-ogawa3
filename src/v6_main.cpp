@@ -783,15 +783,34 @@ void loop() {
         nextActionAt = 0;
         if (rand() % 100 < 45) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise"); }
         else {
+          // walk toward the longer free stretch of the gravity floor
+          // (user idea): measure the open distance along the floor
+          // tangent both ways inside the body's travel box, pick the
+          // roomier side, and stop short of the wall.
           float gl = gLen > 1 ? gLen : 1;
           float ghx = gravX / gl, ghy = gravY / gl;
           float txv = -ghy, tyv = ghx;
-          if (rand() % 2) { txv = -txv; tyv = -tyv; }
-          float distW = 45 + (rand() % 55);
-          walkTX = physX + txv * distW; walkTY = physY + tyv * distW;
-          if (walkTX > 20) walkTX = 20; if (walkTX < -20) walkTX = -20;
-          if (walkTY > 72) walkTY = 72; if (walkTY < -72) walkTY = -72;
-          bhvState = 1; bhvStateAt = t0; Serial.println("[bhv] walk");
+          auto freeLen = [&](float dx, float dy) {
+            float t = 1e9f;
+            if (dx > 1e-6f) t = fminf(t, (40.0f - physX) / dx);
+            else if (dx < -1e-6f) t = fminf(t, (-40.0f - physX) / dx);
+            if (dy > 1e-6f) t = fminf(t, (62.0f - physY) / dy);
+            else if (dy < -1e-6f) t = fminf(t, (-62.0f - physY) / dy);
+            return t;
+          };
+          float fp = freeLen(txv, tyv), fm = freeLen(-txv, -tyv);
+          float dir = fp >= fm ? 1.0f : -1.0f;
+          float free = fp >= fm ? fp : fm;
+          if (free < 30) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise (no room)"); }
+          else {
+            float distW = 45 + (rand() % 55);
+            if (distW > free - 12) distW = free - 12;
+            walkTX = physX + txv * dir * distW; walkTY = physY + tyv * dir * distW;
+            if (walkTX > 36) walkTX = 36; if (walkTX < -36) walkTX = -36;
+            if (walkTY > 100) walkTY = 100; if (walkTY < -100) walkTY = -100;
+            bhvState = 1; bhvStateAt = t0;
+            Serial.printf("[bhv] walk free=%.0f dist=%.0f\n", free, distW);
+          }
         }
       }
     } else if (bhvState == 1) {
@@ -808,6 +827,8 @@ void loop() {
         // face the walk direction: side of the target along the body's right axis
         float side = ux * cosf(bAng) + uy * sinf(bAng);
         walkFaceT = side >= 0 ? 1.45f : -1.45f;
+        static uint32_t walkLogAt = 0;
+        if (t0 - walkLogAt > 400) { walkLogAt = t0; Serial.printf("[bhv] walking yaw=%.2f tgt=%.2f side=%.2f pos=(%.0f,%.0f)\n", walkYawS, walkFaceT, side, physX, physY); }
         stepPhase += fabsf(cv) * dt * 0.115f;
         walkBob = -fabsf(sinf(stepPhase)) * 0.011f;  // body dips when the legs split
         bhvHeadYaw = lookYaw * 0.4f;
@@ -894,7 +915,7 @@ void loop() {
       legSwLV += (90 * (lgTL - legSwLS) - 13 * legSwLV) * h;
       legSwRV += (90 * (lgTR - legSwRS) - 13 * legSwRV) * h;
       legSwLS += legSwLV * h; legSwRS += legSwRV * h;
-      walkYawV += (45 * (walkFaceT - walkYawS) - 10 * walkYawV) * h;
+      walkYawV += (60 * (walkFaceT - walkYawS) - 11 * walkYawV) * h;
       walkYawS += walkYawV * h;
     }
     if (!isfinite(walkYawS) || !isfinite(walkYawV)) { walkYawS = 0; walkYawV = 0; }
