@@ -1,0 +1,17 @@
+#include "M5Unified.h"
+FakeSerial Serial;
+M5Class M5;
+static uint32_t fakeNow = 30000;
+uint32_t millis() { return fakeNow; }
+void delay(uint32_t ms) { fakeNow += ms; }
+bool FakeImu::getAccel(float* x, float* y, float* z) {
+  float gx = 0, gy = 1, gz = 0;
+  const char* g = getenv("FAKE_GRAV");
+  if (g) sscanf(g, "%f,%f,%f", &gx, &gy, &gz);
+  *x = gx; *y = gy; *z = gz;
+  return true;
+}
+void otaSetup() {}
+void otaLoop() {}
+void otaClearWifi() {}
+const char* otaStatusText() { return "native"; }
