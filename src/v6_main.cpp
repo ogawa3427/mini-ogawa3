@@ -744,15 +744,28 @@ void loop() {
     flailAmt += (flailTarget - flailAmt) * fl;
   }
 
-  {  // head + squash springs (secondary motion)
+  {  // head + squash springs (secondary motion). Substepped with a
+     // clamped dt and NaN-guarded: at ~10fps a raw-dt spring diverged
+     // on frame hitches and NaN'd every vertex (v9.1 bug: character
+     // vanished while physics stayed fine).
     float hRollT = bhvHeadRoll - bAngVel * 0.08f;  // head lags body rotation (gentle)
     float hYawT = bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
-    headRollV += (80 * (hRollT - headRollS) - 13 * headRollV) * dt;
-    headYawV += (70 * (hYawT - headYawS) - 11 * headYawV) * dt;
-    headPitchV += (80 * (bhvHeadPitch - headPitchS) - 13 * headPitchV) * dt;
-    headRollS += headRollV * dt; headYawS += headYawV * dt; headPitchS += headPitchV * dt;
-    squashV += (260 * (exSquash - squashS) - 22 * squashV) * dt;
-    squashS += squashV * dt;
+    float sdt = dt > 0.06f ? 0.06f : dt;
+    for (int s = 0; s < 3; s++) {
+      float h = sdt / 3;
+      headRollV += (80 * (hRollT - headRollS) - 13 * headRollV) * h;
+      headYawV += (70 * (hYawT - headYawS) - 11 * headYawV) * h;
+      headPitchV += (80 * (bhvHeadPitch - headPitchS) - 13 * headPitchV) * h;
+      headRollS += headRollV * h; headYawS += headYawV * h; headPitchS += headPitchV * h;
+      squashV += (180 * (exSquash - squashS) - 20 * squashV) * h;
+      squashS += squashV * h;
+    }
+    if (!isfinite(headRollS) || !isfinite(headRollV)) { headRollS = 0; headRollV = 0; }
+    if (!isfinite(headYawS) || !isfinite(headYawV)) { headYawS = 0; headYawV = 0; }
+    if (!isfinite(headPitchS) || !isfinite(headPitchV)) { headPitchS = 0; headPitchV = 0; }
+    if (!isfinite(squashS) || !isfinite(squashV)) { squashS = 0; squashV = 0; }
+    if (squashS < -0.1f) squashS = -0.1f;
+    if (squashS > 0.3f) squashS = 0.3f;
     // hard clamp: the head never bends more than ~20 degrees
     gHeadRoll = headRollS < -0.35f ? -0.35f : (headRollS > 0.35f ? 0.35f : headRollS);
     gHeadYaw = headYawS < -0.38f ? -0.38f : (headYawS > 0.38f ? 0.38f : headYawS);
