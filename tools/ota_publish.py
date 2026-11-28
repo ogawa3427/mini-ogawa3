@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Publish an OTA announcement for the StickS3 body.
+"""Publish an OTA announcement to the Cloudflare board.
 
 Usage: ota_publish.py <version:int> <firmware_url>
 The device updates only if version > its FW_VERSION and the key
-matches. Retained, so a device that connects later still sees it.
+matches.
 """
 import json
 import sys
+import urllib.request
 
-import paho.mqtt.publish as publish
-
-BROKER = "broker.hivemq.com"
-TOPIC = "musebody/mb-8f42c91d7a05/ota"
+BOARD = "https://muse-body.rst34shimizuku.workers.dev/ota"
 KEY = "YOURKEY"
 
 
 def main() -> None:
-    version = int(sys.argv[1])
-    url = sys.argv[2]
-    payload = json.dumps({"v": version, "url": url, "k": KEY})
-    publish.single(TOPIC, payload, retain=True, hostname=BROKER)
-    print(f"published v{version} -> {url}")
+    payload = json.dumps({"v": int(sys.argv[1]), "url": sys.argv[2], "k": KEY})
+    req = urllib.request.Request(BOARD, data=payload.encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        print(resp.status, resp.read().decode())
 
 
 if __name__ == "__main__":

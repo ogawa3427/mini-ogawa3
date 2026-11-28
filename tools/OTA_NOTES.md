@@ -1,27 +1,39 @@
-# OTA update channel (v9.14+, env m5stack-sticks3-v6ota)
+# OTA update channel (env m5stack-sticks3-v6ota)
 
-Design: the StickS3 joins the user's phone hotspot (provisioned once
-through the device's own setup AP page "MUSE-BODY-SETUP" at
-http://192.168.4.1 — the Wi-Fi password is typed on the phone directly
-to the device and stored in its NVS; it never passes through Muse or
-the Mac). The device subscribes to an MQTT rendezvous; Muse
-publishes {v, url, k}; the device downloads the app image (firmware.bin,
-NOT the factory image) from the URL over HTTPS and reboots into it.
+Design (v9.15+): the StickS3 joins the user's phone hotspot
+(provisioned once through the device's own setup AP page
+"MUSE-BODY-SETUP" at http://192.168.4.1 — the Wi-Fi password is
+typed on the phone directly to the device and stored in its NVS; it
+never passes through Muse or the Mac). The device polls a tiny
+Cloudflare Worker "board" over HTTPS every 30 s:
 
-- Broker: broker.hivemq.com:1883 (public, no account)
-- Topics: musebody/mb-8f42c91d7a05/ota (Muse -> device),
-  .../hello (device announces {v, ip} on connect),
-  .../log (device progress lines)
-- Payload key k: "YOURKEY" (must match kPayloadKey in src/ota_net.cpp)
+- GET  https://muse-body.rst34shimizuku.workers.dev/ota
+  -> announcement JSON {"v":91500,"url":"https://.../firmware.bin","k":"YOURKEY"}
+  The device updates only if v > its FW_VERSION and k matches.
+- POST /hello {v, ip, note} — device status (online / updating /
+  ota-http-error / ota-write-failed). Read it back with
+  GET /hello?k=YOURKEY (tools/ota_listen.py).
+- POST /ota with the announcement JSON sets it (tools/ota_publish.py).
+
+The Worker + KV live on the user's Cloudflare account (API access via
+the custom.cloudflare connector; helper and source in
+~/workspace/custom-connectors/custom.cloudflare/bin/, worker name
+"muse-body", KV namespace "muse-body"). The workers.dev subdomain
+(rst34shimizuku) can only be changed in the Cloudflare dashboard, not
+the API; the user accepted it as-is on 2026-11-28.
+
+History: v9.14 used MQTT (broker.hivemq.com) — abandoned because
+Muse's VM egress cannot hold an MQTT session (and ntfy.sh is
+proxy-blocked). HTTPS/Cloudflare works from every side.
+
 - FW_VERSION lives in src/ota_net.h; bump for every OTA build
-  (91400 = v9.14). The device only accepts v > its own.
-- First install is via the Mac bridge with the FACTORY image of env
-  m5stack-sticks3-v6ota (switches the partition table to
-  partitions_ota.csv: app0/app1 0x3D0000 each). Later updates publish
-  the plain firmware.bin of the same env.
-- Serial command `wifireset` clears the stored Wi-Fi credentials
-  (device falls back to the setup AP on next boot / join timeout).
-- Publish/subscribe from the VM: tools/ota_publish.py /
-  tools/ota_listen.py (paho-mqtt in ~/workspace/pio-venv or a venv).
-- Firmware hosting: Muse built-in storage upload of firmware.bin;
-  the returned URL goes into the MQTT payload.
+  (91500 = v9.15). The on-screen corner label shows "v<FW> <status>".
+- First install was via the phone app ESPFlash with the FACTORY image
+  at 0x0 (switches the partition table to partitions_ota.csv:
+  app0/app1 0x3D0000 each). Later installs: flash the app image
+  (firmware.bin) at 0x10000 — NVS (Wi-Fi creds) survives — or let the
+  device OTA itself.
+- Serial command `wifireset` clears stored Wi-Fi credentials (device
+  falls back to the setup AP on next boot / join timeout).
+- Firmware hosting for OTA payloads: Muse built-in storage upload
+  of firmware.bin; the returned URL goes into the announcement.

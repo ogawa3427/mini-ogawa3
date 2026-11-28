@@ -1,16 +1,21 @@
 #pragma once
-// Wi-Fi + OTA self-update (v9.14, env m5stack-sticks3-v6ota only).
+// Wi-Fi + OTA self-update (env m5stack-sticks3-v6ota only).
 //
 // The device joins the user's phone hotspot (provisioned once via its
 // own setup AP page, so the password never passes through Muse or
-// the Mac), subscribes to an MQTT rendezvous topic, and when Muse
-// publishes a newer firmware {version, url, key} there, downloads it
-// over HTTPS and reboots into it. After this build is on the device,
-// firmware updates no longer need the Mac/USB bridge.
+// the Mac). It polls a tiny Cloudflare Worker "board" over HTTPS:
+// Muse posts an announcement {v, url, k} there; the device downloads
+// the firmware from the URL when v is newer than its own, reboots
+// into it, and posts its status back to the board's /hello. After
+// this build is on the device, firmware updates need neither the Mac
+// nor USB — just the phone's tethering.
 //
-// FW_VERSION: bump for every OTA-published build. 91400 = v9.14.
-#define FW_VERSION 91400
+// FW_VERSION: bump for every OTA-published build.
+// 91400 = v9.14 (MQTT, superseded), 91500 = v9.15 (Cloudflare board).
+#define FW_VERSION 91500
 
 void otaSetup();
 void otaLoop();
 void otaClearWifi();
+// Short status for the on-screen corner label ("v91500 wifi" etc.).
+const char* otaStatusText();

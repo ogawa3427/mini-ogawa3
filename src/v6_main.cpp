@@ -445,6 +445,11 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
   }
   }
   usT = micros();
+#ifdef WIFI_OTA
+  canvas.setTextSize(1);
+  canvas.setTextColor(0xFFFF, 0x0000);
+  canvas.drawString(otaStatusText(), 2, 2);
+#endif
   canvas.pushSprite(0, 0);
   static uint32_t frames = 0;
   if (++frames % 30 == 0) {

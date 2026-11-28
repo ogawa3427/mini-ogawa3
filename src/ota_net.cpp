@@ -4,34 +4,46 @@
 #ifdef WIFI_OTA
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WebServer.h>
 #include <Preferences.h>
-#include <PubSubClient.h>
 #include <HTTPClient.h>
 #include <Update.h>
 
-// Rendezvous: a public MQTT broker with an unguessable topic token,
-// plus a payload key so random publishers cannot trigger an update.
-// (Device-channel identifiers generated for this project, not user
-// credentials; see tools/OTA_NOTES.md.)
-static const char* kBroker = "broker.hivemq.com";
-static const char* kTopicOta = "musebody/mb-8f42c91d7a05/ota";
-static const char* kTopicHello = "musebody/mb-8f42c91d7a05/hello";
-static const char* kTopicLog = "musebody/mb-8f42c91d7a05/log";
+// The board: a Cloudflare Worker on the user's account (see
+// tools/OTA_NOTES.md). The payload key gates announcements; the
+// board URL itself is not a user credential.
+static const char* kBoardBase = "https://muse-body.rst34shimizuku.workers.dev";
 static const char* kPayloadKey = "YOURKEY";
 
 static String gSsid, gPass;
 static WebServer gServer(80);
-static WiFiClient gWifiClient;
-static PubSubClient gMqtt(gWifiClient);
 static bool gApMode = false;
 static bool gOnline = false;
-static uint32_t gStaStart = 0, gLastReconnect = 0, gLastMqttTry = 0;
-static char gClientId[32];
+static uint32_t gStaStart = 0, gLastReconnect = 0, gLastPoll = 0;
+static char gStatus[40] = "wifi...";
 
-static void logLine(const char* s) {
-  Serial.printf("[ota] %s\n", s);
-  if (gMqtt.connected()) gMqtt.publish(kTopicLog, s);
+static void setStatus(const char* s) {
+  snprintf(gStatus, sizeof(gStatus), "v%d %s", FW_VERSION, s);
+}
+
+const char* otaStatusText() { return gStatus; }
+
+static void postHello(const char* note) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+  String url = String(kBoardBase) + "/hello";
+  if (http.begin(client, url)) {
+    char body[160];
+    snprintf(body, sizeof(body), "{\"v\":%d,\"ip\":\"%s\",\"note\":\"%s\"}",
+             FW_VERSION, WiFi.localIP().toString().c_str(), note);
+    http.addHeader("Content-Type", "application/json");
+    int code = http.POST(body);
+    Serial.printf("[ota] hello(%s) -> http %d\n", note, code);
+    http.end();
+  }
 }
 
 static void startAP() {
@@ -61,97 +73,109 @@ static void startAP() {
   });
   gServer.begin();
   gApMode = true;
+  setStatus("AP setup");
   Serial.printf("[ota] setup AP up: MUSE-BODY-SETUP, open http://%s\n",
                 WiFi.softAPIP().toString().c_str());
 }
 
+static String jsonStr(const String& buf, const char* key) {
+  String pat = String("\"") + key + "\"";
+  int i = buf.indexOf(pat);
+  if (i < 0) return "";
+  int colon = buf.indexOf(':', i);
+  if (colon < 0) return "";
+  int q1 = buf.indexOf('"', colon);
+  if (q1 < 0) return "";
+  int q2 = buf.indexOf('"', q1 + 1);
+  if (q2 < 0) return "";
+  return buf.substring(q1 + 1, q2);
+}
+
+static long jsonNum(const String& buf, const char* key) {
+  String pat = String("\"") + key + "\"";
+  int i = buf.indexOf(pat);
+  if (i < 0) return -1;
+  int colon = buf.indexOf(':', i);
+  if (colon < 0) return -1;
+  return atol(buf.c_str() + colon + 1);
+}
+
 static void doOTA(const String& url) {
-  logLine("ota: download start");
+  setStatus("OTA...");
+  postHello("updating");
+  WiFiClientSecure client;
+  client.setInsecure();
   HTTPClient http;
+  http.begin(client, url);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(30000);
-  if (!http.begin(url)) { logLine("ota: bad url"); return; }
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("[ota] http %d\n", code);
-    logLine("ota: http error");
+    Serial.printf("[ota] download http %d\n", code);
+    setStatus("OTA err");
+    postHello("ota-http-error");
     http.end();
     return;
   }
   int len = http.getSize();
   if (!Update.begin(len > 0 ? len : UPDATE_SIZE_UNKNOWN)) {
-    logLine("ota: no space");
+    setStatus("OTA err");
+    postHello("ota-nospace");
     http.end();
     return;
   }
   size_t written = Update.writeStream(*http.getStreamPtr());
   Serial.printf("[ota] wrote %u bytes\n", (unsigned)written);
+  http.end();
   if (Update.end() && Update.isFinished()) {
-    logLine("ota: done, rebooting");
-    http.end();
+    Serial.println("[ota] update done, rebooting");
     delay(400);
     ESP.restart();
   }
-  logLine("ota: write failed");
+  setStatus("OTA err");
+  postHello("ota-write-failed");
   Update.abort();
+}
+
+static void pollBoard() {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+  String url = String(kBoardBase) + "/ota";
+  if (!http.begin(client, url)) return;
+  int code = http.GET();
+  if (code != 200) {
+    Serial.printf("[ota] poll http %d\n", code);
+    http.end();
+    return;
+  }
+  String body = http.getString();
   http.end();
-}
-
-static String jsonStr(const char* buf, const char* key) {
-  String pat = String("\"") + key + "\"";
-  int i = String(buf).indexOf(pat);
-  if (i < 0) return "";
-  int colon = String(buf).indexOf(':', i);
-  if (colon < 0) return "";
-  int q1 = String(buf).indexOf('"', colon);
-  if (q1 < 0) return "";
-  int q2 = String(buf).indexOf('"', q1 + 1);
-  if (q2 < 0) return "";
-  return String(buf).substring(q1 + 1, q2);
-}
-
-static long jsonNum(const char* buf, const char* key) {
-  String pat = String("\"") + key + "\"";
-  int i = String(buf).indexOf(pat);
-  if (i < 0) return -1;
-  int colon = String(buf).indexOf(':', i);
-  if (colon < 0) return -1;
-  return atol(buf + colon + 1);
-}
-
-static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-  static char buf[768];
-  if (length >= sizeof(buf)) return;
-  memcpy(buf, payload, length);
-  buf[length] = '\0';
-  Serial.printf("[ota] mqtt msg: %s\n", buf);
-  long v = jsonNum(buf, "v");
-  String url = jsonStr(buf, "url");
-  String key = jsonStr(buf, "k");
-  if (v > FW_VERSION && url.length() > 10 && key == kPayloadKey) {
-    Serial.printf("[ota] update %ld -> downloading\n", v);
-    doOTA(url);
-  } else {
-    Serial.printf("[ota] ignored (v=%ld, mine=%d)\n", v, FW_VERSION);
+  long v = jsonNum(body, "v");
+  String fwUrl = jsonStr(body, "url");
+  String key = jsonStr(body, "k");
+  if (v > FW_VERSION && fwUrl.length() > 10 && key == kPayloadKey) {
+    Serial.printf("[ota] announcement v=%ld -> updating\n", v);
+    doOTA(fwUrl);
   }
 }
 
 void otaSetup() {
+  setStatus("wifi...");
   Preferences p;
   p.begin("wificfg", true);
   gSsid = p.getString("ssid", "");
   gPass = p.getString("pass", "");
   p.end();
   WiFi.persistent(false);
-  uint64_t mac = ESP.getEfuseMac();
-  snprintf(gClientId, sizeof(gClientId), "musebody-%08lx", (unsigned long)(mac & 0xFFFFFFFF));
   if (gSsid.length() > 0) {
     WiFi.mode(WIFI_STA);
     WiFi.begin(gSsid.c_str(), gPass.c_str());
     gStaStart = millis();
     Serial.printf("[ota] joining wifi '%s' (fw %d)\n", gSsid.c_str(), FW_VERSION);
   } else {
-    logLine("no wifi creds -> setup AP");
+    Serial.println("[ota] no wifi creds -> setup AP");
     startAP();
   }
 }
@@ -166,9 +190,8 @@ void otaLoop() {
     uint32_t now = millis();
     if (gStaStart && now - gStaStart > 25000) {
       // cannot join (wrong password / hotspot off): offer the setup
-      // AP so the user can fix it from their phone, but keep trying
-      // STA in the background is complex; simplest robust path is AP.
-      logLine("sta join timeout -> setup AP");
+      // AP so the user can fix it from their phone.
+      Serial.println("[ota] sta join timeout -> setup AP");
       gStaStart = 0;
       startAP();
       return;
@@ -182,29 +205,15 @@ void otaLoop() {
   }
   if (!gOnline) {
     gOnline = true;
+    setStatus("wifi ok");
     Serial.printf("[ota] wifi connected, ip %s\n", WiFi.localIP().toString().c_str());
-    gMqtt.setServer(kBroker, 1883);
-    gMqtt.setBufferSize(768);
-    gMqtt.setCallback(onMqttMessage);
+    postHello("online");
+    gLastPoll = millis() - 25000;  // first poll ~5 s later
   }
-  if (!gMqtt.connected()) {
-    uint32_t now = millis();
-    if (now - gLastMqttTry > 10000) {
-      gLastMqttTry = now;
-      if (gMqtt.connect(gClientId)) {
-        gMqtt.subscribe(kTopicOta);
-        char hello[128];
-        snprintf(hello, sizeof(hello), "{\"v\":%d,\"ip\":\"%s\"}",
-                 FW_VERSION, WiFi.localIP().toString().c_str());
-        gMqtt.publish(kTopicHello, hello);
-        Serial.println("[ota] mqtt connected, hello sent");
-      } else {
-        Serial.printf("[ota] mqtt connect failed rc=%d\n", gMqtt.state());
-      }
-    }
-    return;
+  if (millis() - gLastPoll > 30000) {
+    gLastPoll = millis();
+    pollBoard();
   }
-  gMqtt.loop();
 }
 
 void otaClearWifi() {
