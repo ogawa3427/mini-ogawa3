@@ -29,7 +29,7 @@ P = dict(
     bal_range=1.05,    # balance controller active while |err| <= this
     shift_gain=420.0,  # COM shift force = gain * sin(err)
     land_boost=1.8,
-    walk_gain=5.0,     # walk force = gain * (des - cv)
+    walk_gain=6.0,     # walk force = gain * (des - cv)
     walk_des=40.0,     # walk target speed cap
     abort_err_w=0.65,  # brain abort thresholds while walking / exercising
     abort_err_e=0.3,
@@ -38,6 +38,10 @@ P = dict(
     walk_gate=0.0,        # if >0: cut the walk drive while |err| exceeds this
     shift_walk=0.0,       # COM-shift force multiplier while walking
     walk_fcap=700.0,      # walk force cap
+    walk_prof=1.4,        # desired speed = min(d * walk_prof, walk_des)
+    walk_full=0.0,        # 1: walk (nearly) the whole free length each time
+    walk_min=26.0,        # minimum cruise speed while far from the target
+    walk_arr=14.0,        # arrival radius
     gu_p1=22000.0, gu_p1_err=0.35, gu_d1=3400.0, gu_cap1=26000.0,
     gu_p2=30000.0, gu_const2=4000.0, gu_d2=4200.0, gu_cap2=46000.0, gu_lift2=650.0,
     gu_p3=20000.0, gu_d3=5200.0, gu_cap3=26000.0, gu_lift3=500.0,
@@ -101,6 +105,7 @@ class Sim:
         self.walk_dist = 0.0
         self.walk_timeouts = 0
         self.walk_displacements = []
+        self.walk_durations = []
         self._walk_x0 = self._walk_y0 = 0.0
         self.err_sq_sum = 0.0
         self.err_samples = 0
@@ -398,9 +403,12 @@ class Sim:
                         self.ex_starts += 1
                         self.events.append((t0, 'exercise-noroom'))
                     else:
-                        dist_w = 45 + self.rng.randrange(55)
-                        if dist_w > free - 12:
-                            dist_w = free - 12
+                        if P['walk_full']:
+                            dist_w = (free - 12) * (0.75 + self.rng.random() * 0.25)
+                        else:
+                            dist_w = 45 + self.rng.randrange(55)
+                            if dist_w > free - 12:
+                                dist_w = free - 12
                         self.walk_tx = self.x + txv * direction * dist_w
                         self.walk_ty = self.y + tyv * direction * dist_w
                         self.walk_tx = max(-36.0, min(36.0, self.walk_tx))
@@ -414,17 +422,21 @@ class Sim:
             dx = self.walk_tx - self.x
             dy = self.walk_ty - self.y
             d = math.hypot(dx, dy)
-            if d < 9 or t0 - self.bhv_at > 6000:
+            if d < P['walk_arr'] or t0 - self.bhv_at > 6000:
                 self.bhv = 0
                 self.next_action = t0 + 4000 + self.rng.randrange(4000)
                 self.walk_arrived += 1
                 if t0 - self.bhv_at > 6000:
                     self.walk_timeouts += 1
+                else:
+                    self.walk_durations.append((t0 - self.bhv_at) / 1000.0)
                 self.walk_displacements.append(math.hypot(self.x - self._walk_x0, self.y - self._walk_y0))
                 self.events.append((t0, 'arrived'))
             else:
                 ux, uy = dx / d, dy / d
-                des = min(d * 1.4, P['walk_des'])
+                des = min(d * P['walk_prof'], P['walk_des'])
+                if P['walk_min'] and d > P['walk_arr'] + 3:
+                    des = max(des, P['walk_min'])
                 cv = self.vx * ux + self.vy * uy
                 if P['walk_gate'] and abs(err_now) > P['walk_gate']:
                     self.bhv_fx = self.bhv_fy = 0.0  # pause and re-balance

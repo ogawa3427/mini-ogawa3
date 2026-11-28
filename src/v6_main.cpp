@@ -148,6 +148,28 @@ static float gArmRaiseL = 0, gArmRaiseR = 0;  // sideways raise amount (rad, pos
 static float gLegSwingL = 0, gLegSwingR = 0;  // forward/back swing around the hip (rad)
 static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
 static bool gWalkActive = false;      // brain is in the walk state (set at brain end, read next frame)
+
+// --- BtnA emotes (v9.12): scripted expressions on the render layer ---
+static int emoteId = -1;              // -1 none, 0..3 positive, 10..13 negative
+static uint32_t emoteAt = 0;
+static float emoteSide = 1;
+static int lastEmotePos = -1, lastEmoteNeg = -1;
+static bool hopPending = false;
+static float ez01(float x) { if (x < 0) x = 0; if (x > 1) x = 1; return x * x * (3 - 2 * x); }
+static void startEmote(bool positive, uint32_t t0) {
+  int pick;
+  if (positive) {
+    do { pick = rand() % 4; } while (pick == lastEmotePos);
+    lastEmotePos = pick; emoteId = pick;
+    if (pick == 2) hopPending = true;   // the hop emote jumps on start
+  } else {
+    do { pick = rand() % 4; } while (pick == lastEmoteNeg);
+    lastEmoteNeg = pick; emoteId = 10 + pick;
+  }
+  emoteSide = (rand() % 2) ? 1.0f : -1.0f;
+  emoteAt = t0;
+  Serial.printf("[emote] %s %d\n", positive ? "pos" : "neg", emoteId);
+}
 #define NECK_Y 0.13f
 static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
 
@@ -516,8 +538,12 @@ void loop() {
 
   M5.update();
   if (M5.BtnA.wasPressed()) {
-    queueSpeak(kPhrases[phraseIndex]);
-    phraseIndex = (phraseIndex + 1) % kPhraseCount;
+    static uint32_t lastBtnA = 0;
+    // single press: random positive emote. A second press within
+    // 450 ms (double-click) switches to a random negative emote.
+    if (t0 - lastBtnA < 450 && emoteId >= 0) startEmote(false, t0);
+    else startEmote(true, t0);
+    lastBtnA = t0;
   }
   if (M5.BtnB.wasPressed()) {
     neutralRequested = true;
@@ -688,6 +714,10 @@ void loop() {
         Serial.println("[v8] get up!");
       }
     }
+    if (hopPending) {  // emote hop: a small jump against gravity
+      hopPending = false;
+      if (grounded && gLen > 100) { physVX -= gravX / gLen * 150; physVY -= gravY / gLen * 150; }
+    }
     frameImpact = 0;
     for (int s = 0; s < steps; s++) {
       physVX += gravX * h; physVY += gravY * h;
@@ -838,14 +868,15 @@ void loop() {
     } else if (bhvState == 1) {
       float dx = walkTX - physX, dy = walkTY - physY;
       float d = sqrtf(dx * dx + dy * dy);
-      if (d < 9 || t0 - bhvStateAt > 6000) {
+      if (d < 14 || t0 - bhvStateAt > 6000) {
         bhvState = 0; nextActionAt = t0 + 4000 + (rand() % 4000);
         Serial.println("[bhv] arrived -> idle");
       } else {
         float ux = dx / d, uy = dy / d;
         float des = d * 1.4f; if (des > 40) des = 40;
+        if (d > 17 && des < 26) des = 26;  // v9.12: minimum cruise, no creep-in
         float cv = physVX * ux + physVY * uy;
-        float wf = (des - cv) * 5.0f;  // v9.11: stronger drive, capped
+        float wf = (des - cv) * 6.0f;  // v9.11: stronger drive, capped
         if (wf > 700) wf = 700; if (wf < -700) wf = -700;
         gBhvFX = ux * wf; gBhvFY = uy * wf;
         // face the walk direction: side of the target along the body's right axis
@@ -853,7 +884,7 @@ void loop() {
         walkFaceT = side >= 0 ? 1.45f : -1.45f;
         static uint32_t walkLogAt = 0;
         if (t0 - walkLogAt > 400) { walkLogAt = t0; Serial.printf("[bhv] walking yaw=%.2f tgt=%.2f side=%.2f pos=(%.0f,%.0f)\n", walkYawS, walkFaceT, side, physX, physY); }
-        stepPhase += fabsf(cv) * dt * 0.115f;
+        stepPhase += fabsf(cv) * dt * 0.14f;
         walkBob = -fabsf(sinf(stepPhase)) * 0.011f;  // body dips when the legs split
         bhvHeadYaw = lookYaw * 0.4f;
       }
@@ -890,8 +921,31 @@ void loop() {
      // clamped dt and NaN-guarded: at ~10fps a raw-dt spring diverged
      // on frame hitches and NaN'd every vertex (v9.1 bug: character
      // vanished while physics stayed fine).
-    float hRollT = bhvHeadRoll - bAngVel * 0.08f;  // head lags body rotation (gentle)
-    float hYawT = bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
+    // --- emote layer (BtnA): while an emote runs it overrides the
+    // head / squash / arm targets with its scripted curves ---
+    float emPitch = 0, emYaw = 0, emRoll = 0, emSquash = 0, emRa = 0, emSw = 0;
+    bool emOn = false, emArms = false;
+    if (emoteId >= 0) {
+      float et = (t0 - emoteAt) * 0.001f;
+      float dur = 1.3f;
+      emOn = true;
+      switch (emoteId) {
+        case 0: { float b = sinf(3.14159f * ez01(et / 1.3f)); emRa = 2.3f * b; emSquash = -0.05f * b; emPitch = -0.08f * b; emArms = true; } break;  // banzai
+        case 1: dur = 1.1f; emPitch = 0.20f * fabsf(sinf(3.14159f * et / 0.5f)) * (et < 1.0f ? 1.0f : 0.0f); break;  // nod nod
+        case 2: dur = 1.2f; { float b = sinf(3.14159f * ez01(et / 1.2f)); emRa = 1.9f * b; emPitch = -0.06f * b; emArms = true; } break;  // hop (impulse fired at start)
+        case 3: dur = 1.4f; { float w = sinf(6.28318f * et * 1.3f) * (1.0f - et / 1.4f * 0.4f); emRoll = 0.10f * w; emSw = 0.3f * w; emArms = true; } break;  // happy sway
+        case 10: dur = 1.5f; { float e = ez01(et / 0.5f); emPitch = 0.36f * e; emSquash = 0.055f * e; } break;  // droop
+        case 11: dur = 1.1f; emYaw = 0.30f * sinf(6.28318f * et * 2.2f) * (1.0f - et / 1.1f * 0.5f); break;  // no-no shake
+        case 12: dur = 0.9f; emRoll = 0.045f * sinf(6.28318f * et * 11.0f); emPitch = 0.10f; break;  // shiver
+        case 13: dur = 1.4f; { float e = ez01(et / 0.35f); emYaw = emoteSide * 0.42f * e; emRoll = emoteSide * 0.10f * e; } break;  // sulky look-away
+        default: emOn = false; break;
+      }
+      if (et > dur) { emoteId = -1; emOn = false; }
+    }
+    float hRollT = emOn ? emRoll : bhvHeadRoll - bAngVel * 0.08f;  // head lags body rotation (gentle)
+    float hYawT = emOn ? emYaw : bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
+    float hPitchT = emOn ? emPitch : bhvHeadPitch;
+    float sqT = emOn ? emSquash : exSquash;
     // arm targets: what the body is doing must read from the arms
     float swTL = -bAngVel * 0.03f, swTR = -bAngVel * 0.03f, raTL = 0, raTR = 0;
     if (flailAmt > 0.03f) {  // panic: arms up, waving
@@ -910,6 +964,10 @@ void loop() {
       else if (et < 7.6f && et >= 5.6f) { float s = sinf((et - 5.6f) / 0.36f * 3.14159f) * 0.5f; swTL = s; swTR = -s; }  // marching
       else if (et >= 7.6f && et < 9.0f) { float k = sinf((et - 7.6f) / 1.4f * 3.14159f); raTL = raTR = 1.15f * k; }      // deep breath
     }
+    if (emOn && emArms) {  // emote arm override
+      raTL = raTR = emRa;
+      if (emoteId == 3) { swTL = emSw; swTR = -emSw; }
+    }
     // leg targets: contralateral gait when walking, alternating march
     float lgTL = 0, lgTR = 0;
     if (bhvState == 1) {
@@ -927,9 +985,9 @@ void loop() {
       float h = sdt / 3;
       headRollV += (80 * (hRollT - headRollS) - 13 * headRollV) * h;
       headYawV += (70 * (hYawT - headYawS) - 11 * headYawV) * h;
-      headPitchV += (80 * (bhvHeadPitch - headPitchS) - 13 * headPitchV) * h;
+      headPitchV += (80 * (hPitchT - headPitchS) - 13 * headPitchV) * h;
       headRollS += headRollV * h; headYawS += headYawV * h; headPitchS += headPitchV * h;
-      squashV += (180 * (exSquash - squashS) - 20 * squashV) * h;
+      squashV += (180 * (sqT - squashS) - 20 * squashV) * h;
       squashS += squashV * h;
       armSwLV += (90 * (swTL - armSwLS) - 13 * armSwLV) * h;
       armSwRV += (90 * (swTR - armSwRS) - 13 * armSwRV) * h;
