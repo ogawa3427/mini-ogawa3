@@ -11,6 +11,9 @@
 #include <math.h>
 #include <string.h>
 #include "model_c20_data.h"
+#ifdef WIFI_OTA
+#include "ota_net.h"
+#endif
 
 // ---- speech (recipe from v3/v4) ----
 static constexpr uint8_t kPmicAddr = 0x6E;   // M5PM1
@@ -485,6 +488,9 @@ void setup() {
     xTaskCreatePinnedToCore(speakTask, "speak", 8192, nullptr, 1, nullptr, 0);
     queueSpeak("こんにちは、ずんだもんなのだ");
   }
+#ifdef WIFI_OTA
+  otaSetup();
+#endif
 }
 
 // IMU control: lean the device left/right -> model yaws, tilt it
@@ -526,9 +532,17 @@ static void handleCommand(char* line) {
     neutralRequested = true;
     Serial.println("[v6] neutral recapture requested");
   }
+#ifdef WIFI_OTA
+  else if (strncmp(line, "wifireset", 9) == 0) {
+    otaClearWifi();
+  }
+#endif
 }
 
 void loop() {
+#ifdef WIFI_OTA
+  otaLoop();
+#endif
   uint32_t t0 = millis();
   static uint32_t lastT = 0;
   float dt = lastT ? (t0 - lastT) / 1000.0f : 0.016f;
