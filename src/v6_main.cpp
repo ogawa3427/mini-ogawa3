@@ -636,14 +636,17 @@ void loop() {
       } else if (gt < 0.85f) {
         // heave: proportional + constant effort (a P-only push stalls
         // against the contact geometry halfway up)
-        float tq = 30000.0f * gb * err + sgn * 8000.0f * gb - 4200.0f * bAngVel;
+        float tq = 30000.0f * gb * err + sgn * 4000.0f * gb - 4200.0f * bAngVel;
         float cap = 46000.0f * gb;
         if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
         if (gLen > 100 && grounded) { ctrlFX = -gravX / gLen * 650; ctrlFY = -gravY / gLen * 650; }  // body rises as it stands
       } else {
-        float tq = 24000.0f * gb * err + sgn * 6000.0f * gb - 3400.0f * bAngVel;
-        float cap = 30000.0f * gb;
+        // settle: pure PD, no constant push — a constant term keeps
+        // driving through the target and overshoots (user report).
+        // zeta ~0.75 at these gains, so it arrives instead of flying past.
+        float tq = 20000.0f * gb * err - 5200.0f * bAngVel;
+        float cap = 26000.0f * gb;
         if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
         ctrlTorque = tq;
         if (gLen > 100 && grounded && gt < 1.6f) { ctrlFX = -gravX / gLen * 500; ctrlFY = -gravY / gLen * 500; }
@@ -672,8 +675,8 @@ void loop() {
       restTime += frameDt;
       if (restTime > 0.4f) {
         getupActive = true; getupStart = t0; restTime = 0;
-        impX = sinf(bAng) * 90; impY = -cosf(bAng) * 90;      // push off the surface
-        impAng = (err > 0 ? 1 : -1) * 2.0f;
+        impX = sinf(bAng) * 60; impY = -cosf(bAng) * 60;      // push off the surface (softened: was overshooting)
+        impAng = (err > 0 ? 1 : -1) * 1.2f;
         Serial.println("[v8] get up!");
       }
     }
