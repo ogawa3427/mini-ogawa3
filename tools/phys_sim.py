@@ -106,6 +106,9 @@ class Sim:
         self.walk_timeouts = 0
         self.walk_displacements = []
         self.walk_durations = []
+        self.slip_sum = 0.0   # during walk: mean |vt| at the feet contact
+        self.slip_v_sum = 0.0  # during walk: mean body speed along the floor
+        self.slip_frames = 0
         self._walk_x0 = self._walk_y0 = 0.0
         self.err_sq_sum = 0.0
         self.err_samples = 0
@@ -212,7 +215,7 @@ class Sim:
 
         # ===== physics substeps =====
         self.frame_impact = 0.0
-        self.dbg = dict(tq=ctrl_tq, fx=ctrl_fx, fy=ctrl_fy, jt=0.0, jn=0.0)
+        self.dbg = dict(tq=ctrl_tq, fx=ctrl_fx, fy=ctrl_fy, jt=0.0, jn=0.0, slip=0.0, slipn=0)
         h = 1.0 / 120.0
         steps = max(1, min(14, int(frame_dt / h + 0.5)))
         contact_now = False
@@ -290,6 +293,9 @@ class Sim:
                     self.avel += (ox * (jt * ty) - oy * (jt * tx)) / INERTIA
                     self.dbg['jt'] += jt * tx
                     self.dbg['jn'] += j
+                    if c == 1:  # feet circle: tangential point speed = slip
+                        self.dbg['slip'] += abs(vt)
+                        self.dbg['slipn'] += 1
             drag = P['drag_g'] if self.grounded else P['drag_a']
             self.vx *= (1 - drag * h)
             self.vy *= (1 - drag * h)
@@ -321,6 +327,10 @@ class Sim:
 
         # ===== metrics: down episodes + get-up overshoot =====
         err_now = wrap_pi(stand - self.ang)
+        if self.bhv == 1 and self.dbg['slipn']:
+            self.slip_sum += self.dbg['slip'] / self.dbg['slipn']
+            self.slip_v_sum += abs(self.vx * -ghy + self.vy * ghx) if g_len > 1 else 0.0
+            self.slip_frames += 1
         if self.grounded and abs(err_now) < 0.55:
             self.err_sq_sum += err_now * err_now
             self.err_samples += 1

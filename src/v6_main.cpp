@@ -884,8 +884,9 @@ void loop() {
         walkFaceT = side >= 0 ? 1.45f : -1.45f;
         static uint32_t walkLogAt = 0;
         if (t0 - walkLogAt > 400) { walkLogAt = t0; Serial.printf("[bhv] walking yaw=%.2f tgt=%.2f side=%.2f pos=(%.0f,%.0f)\n", walkYawS, walkFaceT, side, physX, physY); }
-        stepPhase += fabsf(cv) * dt * 0.14f;
-        walkBob = -fabsf(sinf(stepPhase)) * 0.011f;  // body dips when the legs split
+        stepPhase += fabsf(cv) * dt * 0.125f;  // matched to the stride (see leg shaping)
+        walkBob = -fabsf(sinf(stepPhase)) * 0.02f;  // body dips at each foot plant
+        exRoll = sinf(stepPhase * 2.0f) * 0.025f;    // weight shifts side to side per step
         bhvHeadYaw = lookYaw * 0.4f;
       }
     } else if (bhvState == 2) {
@@ -971,8 +972,13 @@ void loop() {
     // leg targets: contralateral gait when walking, alternating march
     float lgTL = 0, lgTR = 0;
     if (bhvState == 1) {
-      float s = sinf(stepPhase) * 0.38f;
-      lgTL = -s; lgTR = s;
+      // near-triangle swing (v9.13): a sine sweep moves the stance
+      // foot fast in the middle and drags it at the ends — measured
+      // ~48% foot skate, reads as sliding on ice. The triangle keeps
+      // the stance sweep at ~constant speed matched to the body
+      // (rate 0.125 below), so the planted foot looks planted.
+      float tr = (2.0f / 3.14159f) * asinf(0.95f * sinf(stepPhase)) * 0.38f;
+      lgTL = -tr; lgTR = tr;
     } else if (bhvState == 2) {
       float et = (t0 - bhvStateAt) * 0.001f;
       if (et >= 5.6f && et < 7.6f) {

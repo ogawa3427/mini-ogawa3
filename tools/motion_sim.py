@@ -228,11 +228,12 @@ def walk_frames(verts, tris, hw, aw, lw):
             u = (t - 0.5) / 3.5
             body['offX'] = -40 + 80 * (u * u * (3 - 2 * u))
             speed = 80 * 6 * u * (1 - u) / 3.5
-            phase += speed * 0.115 * 0.1
+            phase += speed * 0.125 * 0.1
             s = np.sin(phase)
-            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-s * 0.38, lgR=s * 0.38, hY=0.08 * np.sin(phase * 0.5), wy=1.45)
-            body['bob'] = -abs(np.sin(phase)) * 0.011
-            body['roll'] = 0.035 * np.sin(phase)
+            tr = (2 / np.pi) * np.arcsin(0.95 * s)  # near-triangle leg swing (v9.13)
+            tgt = dict(swL=s * 0.45, swR=-s * 0.45, lgL=-tr * 0.38, lgR=tr * 0.38, hY=0.08 * np.sin(phase * 0.5), wy=1.45)
+            body['bob'] = -abs(np.sin(phase)) * 0.02
+            body['roll'] = 0.025 * np.sin(phase * 2)
         else:
             body['offX'] = 40
         body['bob'] += np.sin(t * 1.1) * 0.006
