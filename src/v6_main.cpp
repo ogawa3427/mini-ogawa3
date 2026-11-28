@@ -79,6 +79,7 @@ struct Model {
 };
 static Model gModel;
 static uint8_t* gHeadW = nullptr;  // per-vertex head weight 0..255 (defined again below with the other head globals)
+static int16_t* gArmW = nullptr;   // per-vertex arm weight: sign = side (L-/R+), magnitude 0..255
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
@@ -98,6 +99,21 @@ static bool loadModel() {
       gHeadW[i] = (uint8_t)(w * 255);
     }
   }
+  gArmW = (int16_t*)malloc(gModel.nv * 2);
+  if (gArmW) {
+    for (uint32_t i = 0; i < gModel.nv; i++) {
+      float lx = gModel.verts[i * 3 + 0] * gModel.invScale;
+      float ly = gModel.verts[i * 3 + 1] * gModel.invScale;
+      float wx = (fabsf(lx) - 0.095f) / 0.04f;   // 0 at the torso, 1 at the arm
+      float wyT = (0.18f - ly) / 0.05f;          // fade out into the head zone
+      float wyB = (ly + 0.24f) / 0.04f;          // fade out below the hands
+      if (wx < 0) wx = 0; if (wx > 1) wx = 1;
+      if (wyT < 0) wyT = 0; if (wyT > 1) wyT = 1;
+      if (wyB < 0) wyB = 0; if (wyB > 1) wyB = 1;
+      float w = wx * wyT * wyB;
+      gArmW[i] = (int16_t)((lx < 0 ? -w : w) * 255);
+    }
+  }
   return true;
   // tri stride is 14 bytes (see struct comment)
 }
@@ -110,6 +126,8 @@ static float* proj = nullptr;  // sx, sy, zv per vertex
 // rotated around the neck pivot by the head angles; squash is a
 // whole-body scale driven by landings and the behavior brain.
 static float gHeadRoll = 0, gHeadYaw = 0, gHeadPitch = 0, gSquash = 0;
+static float gArmSwingL = 0, gArmSwingR = 0;  // forward/back swing around the shoulder (rad)
+static float gArmRaiseL = 0, gArmRaiseR = 0;  // sideways raise amount (rad, positive = up)
 static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
 #define NECK_Y 0.13f
 static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
@@ -251,6 +269,19 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
       y = -0.445f + (y + 0.445f) * (1.0f - gSquash);
       float sxz = 1.0f + gSquash * 0.45f;
       x *= sxz; z *= sxz;
+    }
+    int16_t aw = gArmW ? gArmW[i] : 0;
+    if (aw) {  // rotate the arm around the shoulder pivot
+      bool left = aw < 0;
+      float wf = (left ? -aw : aw) * (1.0f / 255.0f);
+      float pivX = left ? -0.115f : 0.115f;
+      float px = x - pivX, py = y - 0.10f, pz = z;
+      float sa = (left ? gArmSwingL : gArmSwingR) * wf, cs = cosf(sa), sn = sinf(sa);
+      float y1 = py * cs - pz * sn, z1 = py * sn + pz * cs;   // swing (around X)
+      float ra = (left ? -gArmRaiseL : gArmRaiseR) * wf, cr = cosf(ra), sr = sinf(ra);
+      x = px * cr - y1 * sr + pivX;                            // raise (around Z)
+      y = px * sr + y1 * cr + 0.10f;
+      z = z1;
     }
     uint8_t hw = gHeadW ? gHeadW[i] : 0;
     if (hw) {  // rotate the head around the neck pivot
@@ -660,6 +691,8 @@ void loop() {
   static float headRollS = 0, headYawS = 0, headPitchS = 0;
   static float headRollV = 0, headYawV = 0, headPitchV = 0;
   static float squashS = 0, squashV = 0;
+  static float armSwLS = 0, armSwLV = 0, armSwRS = 0, armSwRV = 0;
+  static float armRaLS = 0, armRaLV = 0, armRaRS = 0, armRaRV = 0;
   static int bhvState = 0;  // 0 idle, 1 walk, 2 exercise
   static uint32_t bhvStateAt = 0, calmSince = 0, nextActionAt = 0, lookAt = 0;
   static float walkTX = 0, walkTY = 0, stepPhase = 0, lookYaw = 0;
@@ -750,6 +783,24 @@ void loop() {
      // vanished while physics stayed fine).
     float hRollT = bhvHeadRoll - bAngVel * 0.08f;  // head lags body rotation (gentle)
     float hYawT = bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
+    // arm targets: what the body is doing must read from the arms
+    float swTL = -bAngVel * 0.03f, swTR = -bAngVel * 0.03f, raTL = 0, raTR = 0;
+    if (flailAmt > 0.03f) {  // panic: arms up, waving
+      raTL = raTR = 2.2f * flailAmt;
+      float w = sinf(t0 * 0.055f) * 0.5f * flailAmt;
+      swTL = w; swTR = -w;
+    } else if (getupActive) {  // pushing off the ground
+      swTL = swTR = -0.7f;
+    } else if (bhvState == 1) {  // walking: arms swing against the steps
+      float s = sinf(stepPhase) * 0.45f;
+      swTL = s; swTR = -s;
+    } else if (bhvState == 2) {  // exercise routine
+      float et = (t0 - bhvStateAt) * 0.001f;
+      if (et < 1.2f) { raTL = raTR = 2.3f; }                        // stretch: arms overhead
+      else if (et < 3.6f) { swTL = swTR = -1.05f; }                 // squats: arms forward
+      else if (et < 7.6f && et >= 5.6f) { float s = sinf((et - 5.6f) / 0.36f * 3.14159f) * 0.5f; swTL = s; swTR = -s; }  // marching
+      else if (et >= 7.6f && et < 9.0f) { float k = sinf((et - 7.6f) / 1.4f * 3.14159f); raTL = raTR = 1.15f * k; }      // deep breath
+    }
     float sdt = dt > 0.06f ? 0.06f : dt;
     for (int s = 0; s < 3; s++) {
       float h = sdt / 3;
@@ -759,7 +810,19 @@ void loop() {
       headRollS += headRollV * h; headYawS += headYawV * h; headPitchS += headPitchV * h;
       squashV += (180 * (exSquash - squashS) - 20 * squashV) * h;
       squashS += squashV * h;
+      armSwLV += (90 * (swTL - armSwLS) - 13 * armSwLV) * h;
+      armSwRV += (90 * (swTR - armSwRS) - 13 * armSwRV) * h;
+      armRaLV += (70 * (raTL - armRaLS) - 12 * armRaLV) * h;
+      armRaRV += (70 * (raTR - armRaRS) - 12 * armRaRV) * h;
+      armSwLS += armSwLV * h; armSwRS += armSwRV * h;
+      armRaLS += armRaLV * h; armRaRS += armRaRV * h;
     }
+    if (!isfinite(armSwLS) || !isfinite(armSwLV)) { armSwLS = 0; armSwLV = 0; }
+    if (!isfinite(armSwRS) || !isfinite(armSwRV)) { armSwRS = 0; armSwRV = 0; }
+    if (!isfinite(armRaLS) || !isfinite(armRaLV)) { armRaLS = 0; armRaLV = 0; }
+    if (!isfinite(armRaRS) || !isfinite(armRaRV)) { armRaRS = 0; armRaRV = 0; }
+    gArmSwingL = armSwLS; gArmSwingR = armSwRS;
+    gArmRaiseL = armRaLS; gArmRaiseR = armRaRS;
     if (!isfinite(headRollS) || !isfinite(headRollV)) { headRollS = 0; headRollV = 0; }
     if (!isfinite(headYawS) || !isfinite(headYawV)) { headYawS = 0; headYawV = 0; }
     if (!isfinite(headPitchS) || !isfinite(headPitchV)) { headPitchS = 0; headPitchV = 0; }
