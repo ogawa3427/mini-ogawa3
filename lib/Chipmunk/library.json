@@ -1,0 +1,5 @@
+{
+  "name": "Chipmunk2D",
+  "version": "7.0.3-local",
+  "build": { "flags": "-DCP_USE_DOUBLES=0 -DNDEBUG" }
+}

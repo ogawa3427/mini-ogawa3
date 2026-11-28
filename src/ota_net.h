@@ -12,7 +12,9 @@
 //
 // FW_VERSION: bump for every OTA-published build.
 // 91400 = v9.14 (MQTT, superseded), 92100 = v9.21 (knee gait tuning + occasional hand wave), 92000 = v9.20.
+#ifndef FW_VERSION
 #define FW_VERSION 92100
+#endif
 
 void otaSetup();
 void otaLoop();
