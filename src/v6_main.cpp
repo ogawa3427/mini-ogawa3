@@ -900,7 +900,9 @@ void loop() {
       if (!nextActionAt && calmSince) nextActionAt = t0 + 5000 + (rand() % 4000);
       if (calm && nextActionAt && t0 > nextActionAt) {
         nextActionAt = 0;
-        if (rand() % 100 < 45) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise"); }
+        int roll = rand() % 100;
+        if (roll < 15) { bhvState = 3; bhvStateAt = t0; Serial.println("[bhv] wave"); }
+        else if (roll < 55) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise"); }
         else if (!startWalk()) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise (no room)"); }
       }
     } else if (bhvState == 1) {
@@ -940,6 +942,10 @@ void loop() {
       else if (et < 9.0f) { bhvHeadPitch = -0.05f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
       else if ((rand() % 100) < 50 && startWalk()) { Serial.println("[bhv] exercise -> walk"); }
       else { bhvState = 0; nextActionAt = t0 + 5000 + (rand() % 5000); Serial.println("[bhv] done -> idle"); }
+    } else if (bhvState == 3) {  // wave a hand at nobody in particular
+      float et = (t0 - bhvStateAt) * 0.001f;
+      bhvHeadRoll = 0.08f;
+      if (et >= 1.8f) { bhvState = 0; nextActionAt = t0 + 4000 + (rand() % 4000); Serial.println("[bhv] wave done"); }
     }
     gWalkActive = (bhvState == 1);  // read by next frame's controller/physics
   }
@@ -1007,6 +1013,12 @@ void loop() {
       else if (et < 3.6f) { swTL = swTR = -1.05f; }                 // squats: arms forward
       else if (et < 7.6f && et >= 5.6f) { float s = sinf((et - 5.6f) / 0.36f * 3.14159f) * 0.5f; swTL = s; swTR = -s; }  // marching
       else if (et >= 7.6f && et < 9.0f) { float k = sinf((et - 7.6f) / 1.4f * 3.14159f); raTL = raTR = 1.15f * k; }      // deep breath
+    } else if (bhvState == 3) {  // waving: right arm up, swinging
+      float et = (t0 - bhvStateAt) * 0.001f;
+      float env = et < 0.25f ? et / 0.25f : (et > 1.5f ? (1.8f - et) / 0.3f : 1.0f);
+      if (env < 0) env = 0;
+      raTR = 2.25f * env;
+      swTR = sinf(et * 15.708f) * 0.38f * env;
     }
     if (emOn && emArms) {  // emote arm override
       raTL = raTR = emRa;
@@ -1033,9 +1045,11 @@ void loop() {
     // forward; squats bend both knees with the dip.
     float knTL = 0, knTR = 0;
     if (bhvState == 1) {
+      // shaped (pow 1.4) and smaller than v9.18's 0.75: the bend must
+      // be gone by foot plant or the step reads as a stumble.
       float cs = cosf(stepPhase);
-      knTL = cs < 0 ? -cs * 0.75f : 0;
-      knTR = cs > 0 ? cs * 0.75f : 0;
+      knTL = cs < 0 ? powf(-cs, 1.4f) * 0.6f : 0;
+      knTR = cs > 0 ? powf(cs, 1.4f) * 0.6f : 0;
     } else if (bhvState == 2) {
       float et = (t0 - bhvStateAt) * 0.001f;
       if (et >= 1.2f && et < 3.6f) {  // squats
@@ -1067,8 +1081,8 @@ void loop() {
       legSwLV += (90 * (lgTL - legSwLS) - 13 * legSwLV) * h;
       legSwRV += (90 * (lgTR - legSwRS) - 13 * legSwRV) * h;
       legSwLS += legSwLV * h; legSwRS += legSwRV * h;
-      kneeLV += (110 * (knTL - kneeLS) - 14 * kneeLV) * h;
-      kneeRV += (110 * (knTR - kneeRS) - 14 * kneeRV) * h;
+      kneeLV += (170 * (knTL - kneeLS) - 18 * kneeLV) * h;
+      kneeRV += (170 * (knTR - kneeRS) - 18 * kneeRV) * h;
       kneeLS += kneeLV * h; kneeRS += kneeRV * h;
       walkYawV += (60 * (walkFaceT - walkYawS) - 11 * walkYawV) * h;
       walkYawS += walkYawV * h;

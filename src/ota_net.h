@@ -11,8 +11,8 @@
 // nor USB — just the phone's tethering.
 //
 // FW_VERSION: bump for every OTA-published build.
-// 91400 = v9.14 (MQTT, superseded), 92000 = v9.20 (OTA-proven build, same code as v9.19), 91900 = v9.19.
-#define FW_VERSION 92000
+// 91400 = v9.14 (MQTT, superseded), 92100 = v9.21 (knee gait tuning + occasional hand wave), 92000 = v9.20.
+#define FW_VERSION 92100
 
 void otaSetup();
 void otaLoop();
