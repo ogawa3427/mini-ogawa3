@@ -78,6 +78,7 @@ struct Model {
   const uint8_t* tris;  // 14B: u16 i0,i1,i2, u16 color, i8 n[3], u8 flags(bit0=doubleSided), u8 alpha, u8 pad
 };
 static Model gModel;
+static uint8_t* gHeadW = nullptr;  // per-vertex head weight 0..255 (defined again below with the other head globals)
 
 static bool loadModel() {
   const uint8_t* p = kModelC20;
@@ -88,6 +89,15 @@ static bool loadModel() {
   memcpy(&gModel.invScale, p + 24, 4);
   gModel.verts = (const int16_t*)(p + 28);
   gModel.tris = p + 28 + gModel.nv * 6;
+  gHeadW = (uint8_t*)malloc(gModel.nv);
+  if (gHeadW) {
+    for (uint32_t i = 0; i < gModel.nv; i++) {
+      float ly = gModel.verts[i * 3 + 1] * gModel.invScale;  // local y (center cancels)
+      float w = (ly - 0.08f) / 0.10f;
+      if (w < 0) w = 0; if (w > 1) w = 1;
+      gHeadW[i] = (uint8_t)(w * 255);
+    }
+  }
   return true;
   // tri stride is 14 bytes (see struct comment)
 }
@@ -95,6 +105,13 @@ static bool loadModel() {
 static M5Canvas canvas(&M5.Display);
 static int16_t* zbuf = nullptr;
 static float* proj = nullptr;  // sx, sy, zv per vertex
+
+// head articulation (v9): verts above the neck get a weight and are
+// rotated around the neck pivot by the head angles; squash is a
+// whole-body scale driven by landings and the behavior brain.
+static float gHeadRoll = 0, gHeadYaw = 0, gHeadPitch = 0, gSquash = 0;
+static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
+#define NECK_Y 0.13f
 static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
 
 static inline uint16_t swap565(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
@@ -230,6 +247,24 @@ static void render(float angle, float tilt, float bob, float offX, float offY, f
     float x = gModel.verts[i * 3 + 0] * inv + gModel.center[0] - tx;
     float y = gModel.verts[i * 3 + 1] * inv + gModel.center[1] - ty + bob;
     float z = gModel.verts[i * 3 + 2] * inv + gModel.center[2] - tz;
+    if (gSquash != 0) {  // squash & stretch, anchored at the feet
+      y = -0.445f + (y + 0.445f) * (1.0f - gSquash);
+      float sxz = 1.0f + gSquash * 0.45f;
+      x *= sxz; z *= sxz;
+    }
+    uint8_t hw = gHeadW ? gHeadW[i] : 0;
+    if (hw) {  // rotate the head around the neck pivot
+      float wf = hw * (1.0f / 255.0f);
+      float px = x, py = y - NECK_Y, pz = z;
+      float a1 = gHeadYaw * wf, c1 = cosf(a1), s1 = sinf(a1);
+      float x1 = px * c1 + pz * s1, z1 = -px * s1 + pz * c1;
+      float a2 = gHeadPitch * wf, c2 = cosf(a2), s2 = sinf(a2);
+      float y2 = py * c2 - z1 * s2, z2 = py * s2 + z1 * c2;
+      float a3 = gHeadRoll * wf, c3 = cosf(a3), s3 = sinf(a3);
+      x = x1 * c3 - y2 * s3;
+      y = x1 * s3 + y2 * c3 + NECK_Y;
+      z = z2;
+    }
     float xr = x * cy + z * sy;
     float zr = -x * sy + z * cy;
     float yr = y * ct - zr * st;
@@ -560,7 +595,7 @@ void loop() {
     frameImpact = 0;
     for (int s = 0; s < steps; s++) {
       physVX += gravX * h; physVY += gravY * h;
-      physVX += ctrlFX * h; physVY += ctrlFY * h;   // controller force (get-up rise)
+      physVX += (ctrlFX + gBhvFX) * h; physVY += (ctrlFY + gBhvFY) * h;   // controller + behavior forces
       bAngVel += ctrlTorque * (grounded ? 1.0f : 0.0f) / INERTIA * h;  // no air torque: it pumped spin and diverged (v8.2)
       if (s == 0 && (impX != 0 || impY != 0 || impAng != 0)) {
         physVX += impX; physVY += impY; bAngVel += impAng;
@@ -621,11 +656,84 @@ void loop() {
     bAng = wrapPi(bAng);
   }
 
+  // --- head springs + autonomous behavior brain (v9) ---
+  static float headRollS = 0, headYawS = 0, headPitchS = 0;
+  static float headRollV = 0, headYawV = 0, headPitchV = 0;
+  static float squashS = 0, squashV = 0;
+  static int bhvState = 0;  // 0 idle, 1 walk, 2 exercise
+  static uint32_t bhvStateAt = 0, calmSince = 0, nextActionAt = 0, lookAt = 0;
+  static float walkTX = 0, walkTY = 0, stepPhase = 0, lookYaw = 0;
+  static float bhvHeadYaw = 0, bhvHeadRoll = 0, bhvHeadPitch = 0;
+  static float exBob = 0, exRoll = 0, exSquash = 0, walkBob = 0;
+  {
+    float errNow = wrapPi(standRoll - bAng);
+    bool stunned = (int32_t)(stunUntil - t0) > 0;
+    bool standing = grounded && fabsf(errNow) < 0.3f &&
+                    (fabsf(physVX) + fabsf(physVY)) < 60 && !stunned && !getupActive;
+    if (standing) { if (!calmSince) calmSince = t0; } else calmSince = 0;
+    bool calm = calmSince && (t0 - calmSince > 500);
+    bhvHeadYaw = 0; bhvHeadRoll = 0; bhvHeadPitch = 0;
+    exBob = 0; exRoll = 0; exSquash = 0; walkBob = 0;
+    gBhvFX = 0; gBhvFY = 0;
+    if (bhvState != 0) {  // abort check with state-aware thresholds (walking is fast by design)
+      float spd = fabsf(physVX) + fabsf(physVY);
+      bool ok = grounded && !stunned && !getupActive &&
+                fabsf(errNow) < (bhvState == 1 ? 0.45f : 0.3f) &&
+                spd < (bhvState == 1 ? 120 : 60);
+      if (!ok) { bhvState = 0; nextActionAt = 0; Serial.println("[bhv] abort -> idle"); }
+    }
+    if (bhvState == 0) {
+      if (t0 > lookAt) { lookAt = t0 + 1800 + (rand() % 2200); lookYaw = ((rand() % 90) - 45) * 0.01f; }
+      bhvHeadYaw = lookYaw;
+      if (!nextActionAt && calmSince) nextActionAt = t0 + 5000 + (rand() % 4000);
+      if (calm && nextActionAt && t0 > nextActionAt) {
+        nextActionAt = 0;
+        if (rand() % 100 < 45) { bhvState = 2; bhvStateAt = t0; Serial.println("[bhv] exercise"); }
+        else {
+          float gl = gLen > 1 ? gLen : 1;
+          float ghx = gravX / gl, ghy = gravY / gl;
+          float txv = -ghy, tyv = ghx;
+          if (rand() % 2) { txv = -txv; tyv = -tyv; }
+          float distW = 45 + (rand() % 55);
+          walkTX = physX + txv * distW; walkTY = physY + tyv * distW;
+          if (walkTX > 20) walkTX = 20; if (walkTX < -20) walkTX = -20;
+          if (walkTY > 72) walkTY = 72; if (walkTY < -72) walkTY = -72;
+          bhvState = 1; bhvStateAt = t0; Serial.println("[bhv] walk");
+        }
+      }
+    } else if (bhvState == 1) {
+      float dx = walkTX - physX, dy = walkTY - physY;
+      float d = sqrtf(dx * dx + dy * dy);
+      if (d < 9 || t0 - bhvStateAt > 6000) {
+        bhvState = 0; nextActionAt = t0 + 4000 + (rand() % 4000);
+        Serial.println("[bhv] arrived -> idle");
+      } else {
+        float ux = dx / d, uy = dy / d;
+        float des = d * 1.4f; if (des > 62) des = 62;
+        float cv = physVX * ux + physVY * uy;
+        gBhvFX = ux * (des - cv) * 3.2f; gBhvFY = uy * (des - cv) * 3.2f;
+        stepPhase += fabsf(cv) * dt * 0.115f;
+        walkBob = fabsf(sinf(stepPhase)) * 0.011f;
+        bhvHeadYaw = lookYaw * 0.4f;
+      }
+    } else if (bhvState == 2) {
+      float et = (t0 - bhvStateAt) * 0.001f;
+      if (et < 1.2f) { bhvHeadPitch = -0.16f; exSquash = -0.045f; }  // stretch up
+      else if (et < 3.6f) { float p = (et - 1.2f) / 0.8f; exBob = -0.030f * (0.5f - 0.5f * cosf(p * 6.28318f)); bhvHeadPitch = 0.10f; }  // squats x3
+      else if (et < 5.6f) { float p = (et - 3.6f) * 3.14159f; bhvHeadYaw = sinf(p) * 0.5f; bhvHeadRoll = sinf(p - 1.5708f) * 0.16f; }  // neck rolls
+      else if (et < 7.6f) { float p = (et - 5.6f) / 0.36f; exBob = fabsf(sinf(p * 3.14159f)) * 0.010f; exRoll = sinf(p * 3.14159f) * 0.045f; }  // marching
+      else if (et < 9.0f) { bhvHeadPitch = -0.07f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
+      else { bhvState = 0; nextActionAt = t0 + 5000 + (rand() % 5000); Serial.println("[bhv] done -> idle"); }
+    }
+  }
+
   // --- landing / free-fall bookkeeping (flail while airborne) ---
   static float airTime = 0, flailAmt = 0;
   if (grounded) {
     if (airTime > 0.25f) {  // LANDED event
       landBoostUntil = t0 + 450;
+      squashV += frameImpact * 0.0011f;    // body squash on impact
+      headPitchV += frameImpact * 0.0030f; // head nod on impact
       if (frameImpact > 260) { stunUntil = t0 + 500; Serial.println("[v8] stunned!"); }  // hard landing: brief stun
     }
     airTime = 0;
@@ -636,12 +744,25 @@ void loop() {
     flailAmt += (flailTarget - flailAmt) * fl;
   }
 
+  {  // head + squash springs (secondary motion)
+    float hRollT = bhvHeadRoll - bAngVel * 0.20f;  // head lags body rotation
+    float hYawT = bhvHeadYaw + sinf(t0 * 0.037f + 1.3f) * 0.35f * flailAmt;
+    headRollV += (110 * (hRollT - headRollS) - 15 * headRollV) * dt;
+    headYawV += (90 * (hYawT - headYawS) - 13 * headYawV) * dt;
+    headPitchV += (110 * (bhvHeadPitch - headPitchS) - 15 * headPitchV) * dt;
+    headRollS += headRollV * dt; headYawS += headYawV * dt; headPitchS += headPitchV * dt;
+    squashV += (260 * (exSquash - squashS) - 22 * squashV) * dt;
+    squashS += squashV * dt;
+    gHeadRoll = headRollS; gHeadYaw = headYawS; gHeadPitch = headPitchS;
+    gSquash = squashS < -0.08f ? -0.08f : (squashS > 0.22f ? 0.22f : squashS);
+  }
+
   float angle = imuYaw * 0.6f + sinf(t0 * 0.00035f) * 0.05f;
   float tilt = 0.08f + imuPitch + (speaking ? sinf(t0 * 0.013f) * 0.03f : 0);
-  float bob = sinf(t0 * 0.0011f) * 0.006f + (speaking ? sinf(t0 * 0.02f) * 0.004f : 0);
+  float bob = sinf(t0 * 0.0011f) * 0.006f + (speaking ? sinf(t0 * 0.02f) * 0.004f : 0) + walkBob + exBob;
   float flailRoll = sinf(t0 * 0.050f) * 0.32f * flailAmt;        // panic wobble
   float flailYaw = sinf(t0 * 0.037f + 1.3f) * 0.5f * flailAmt;   // looking around frantically
-  render(angle + flailYaw, tilt, bob, physX, physY, bAng + flailRoll, t0);
+  render(angle + flailYaw, tilt, bob, physX, physY, bAng + flailRoll + exRoll, t0);
   static uint32_t logCnt = 0;
   if (imuOk && ++logCnt % 45 == 0) {
     Serial.printf("[imu] a=(%.2f, %.2f, %.2f) pitch=%.2f pos=(%.0f, %.0f) roll=%.2f stand=%.2f gr=%d\n",
