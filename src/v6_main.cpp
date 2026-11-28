@@ -147,6 +147,7 @@ static float gArmSwingL = 0, gArmSwingR = 0;  // forward/back swing around the s
 static float gArmRaiseL = 0, gArmRaiseR = 0;  // sideways raise amount (rad, positive = up)
 static float gLegSwingL = 0, gLegSwingR = 0;  // forward/back swing around the hip (rad)
 static float gBhvFX = 0, gBhvFY = 0;  // behavior brain force (walking)
+static bool gWalkActive = false;      // brain is in the walk state (set at brain end, read next frame)
 #define NECK_Y 0.13f
 static float gDbgX = 0, gDbgY = 1500, gDbgLen = 1500;  // gravity of the physics space, for the debug gauge
 
@@ -653,17 +654,24 @@ void loop() {
       }
       if (gt > 0.7f && fabsf(err) < 0.3f && fabsf(bAngVel) < 1.2f) { getupActive = false; getupBoost = 1.0f; }
       else if (gt > 2.2f) { getupActive = false; if (fabsf(err) > 0.9f && getupBoost < 2.2f) getupBoost *= 1.35f; }
-    } else if (grounded && fabsf(err) <= 0.55f) {
+    } else if (grounded && fabsf(err) <= 1.05f) {
       float boost = (int32_t)(landBoostUntil - t0) > 0 ? 1.8f : 1.0f;
-      // inverted-pendulum balance, lightly (user suggestion): gains
-      // matched to the pendulum natural frequency sqrt(g/support)
-      // ~5.2 rad/s with damping ratio ~0.7 -> soft but stable.
-      float tq = INERTIA * (43.0f * err - 9.4f * bAngVel) * boost;
-      float cap = 16000.0f * boost;
+      // inverted-pendulum balance. v9.11 (host-sim tuned): the old
+      // soft gains (43/9.4, cap 16000, range 0.55) sat BELOW the
+      // gravity-fed pendulum torque at moderate leans, and the
+      // 0.55..0.9 band was a dead zone with no controller at all —
+      // walks leaned into it and fell. Stiffer PD, higher cap, and
+      // authority out to 1.05 rad: in simulation 0 falls and 98%
+      // walk arrivals across all four gravity walls.
+      float tq = INERTIA * (75.0f * err - 11.0f * bAngVel) * boost;
+      float cap = 26000.0f * boost;
       if (tq > cap) tq = cap; if (tq < -cap) tq = -cap;
       ctrlTorque = tq;
-      // shift the COM back over the feet (the pendulum's "step")
-      if (gLen > 100) {
+      // shift the COM back over the feet (the pendulum's "step").
+      // OFF while walking: the walk leans forward on purpose and the
+      // shift force pushes straight against the drive (sim: it ate
+      // half the walk force).
+      if (gLen > 100 && !gWalkActive) {
         float ghx = gravX / gLen, ghy = gravY / gLen;
         float s = 420.0f * sinf(err) * boost;
         ctrlFX = ghy * s; ctrlFY = -ghx * s;
@@ -723,14 +731,18 @@ void loop() {
           }
           {  // friction: ANY penetrating contact grips (used to run only
              // on impact substeps, with a clamp tied to that substep's
-             // tiny normal impulse -> the feet skated and it toppled)
+             // tiny normal impulse -> the feet skated and it toppled).
+             // While walking the grip eases to 35%: full grip is a
+             // viscous lock on the contact point (~42/s) that capped
+             // the walk at ~4 px/s no matter the drive force (v9.11).
+            float fscale = gWalkActive ? 0.35f : 1.0f;
             float tx = -ny, ty = nx;
             float vpx2 = physVX - bAngVel * oy, vpy2 = physVY + bAngVel * ox;
             float vt = vpx2 * tx + vpy2 * ty;
             float rt = ox * ty - oy * tx;
             float effT = 1.0f + rt * rt / INERTIA;
-            float jt = -vt * 0.9f / effT;
-            float jmax = 1.6f * (j > 10.0f ? j : 10.0f);
+            float jt = -vt * 0.9f * fscale / effT;
+            float jmax = 1.6f * (j > 10.0f ? j : 10.0f) * fscale;
             if (jt > jmax) jt = jmax; if (jt < -jmax) jt = -jmax;
             physVX += jt * tx; physVY += jt * ty;
             bAngVel += (ox * (jt * ty) - oy * (jt * tx)) / INERTIA;
@@ -740,8 +752,13 @@ void loop() {
       float drag = grounded ? 0.6f : 0.15f;
       physVX *= (1 - drag * h); physVY *= (1 - drag * h);
       bAngVel *= (1 - (grounded ? 2.0f : 0.25f) * h);
-      if (grounded && fabsf(physVX) < 6 && fabsf(physVY) < 6 && fabsf(bAngVel) < 0.12f) {
-        physVX *= 0.8f; physVY *= 0.8f; bAngVel *= 0.8f;   // at rest: sleep
+      // at rest: sleep — ONLY at true rest. The old condition also
+      // fired mid-walk (the friction-locked creep sits under the
+      // thresholds), and x0.8 per substep strangled the walk drive
+      // to ~2.5 px/s (v9.11, found by host simulation).
+      if (grounded && fabsf(physVX) < 6 && fabsf(physVY) < 6 && fabsf(bAngVel) < 0.12f &&
+          fabsf(gBhvFX) + fabsf(gBhvFY) < 1 && fabsf(ctrlFX) + fabsf(ctrlFY) < 1 && !getupActive) {
+        physVX *= 0.8f; physVY *= 0.8f; bAngVel *= 0.8f;
       }
       err = wrapPi(standRoll - bAng);
     }
@@ -776,7 +793,7 @@ void loop() {
     if (bhvState != 0) {  // abort check with state-aware thresholds (walking is fast by design)
       float spd = fabsf(physVX) + fabsf(physVY);
       bool ok = grounded && !stunned && !getupActive &&
-                fabsf(errNow) < (bhvState == 1 ? 0.45f : 0.3f) &&
+                fabsf(errNow) < (bhvState == 1 ? 0.65f : 0.3f) &&
                 spd < (bhvState == 1 ? 120 : 60);
       if (!ok) { bhvState = 0; nextActionAt = 0; Serial.println("[bhv] abort -> idle"); }
     }
@@ -826,9 +843,11 @@ void loop() {
         Serial.println("[bhv] arrived -> idle");
       } else {
         float ux = dx / d, uy = dy / d;
-        float des = d * 1.4f; if (des > 62) des = 62;
+        float des = d * 1.4f; if (des > 40) des = 40;
         float cv = physVX * ux + physVY * uy;
-        gBhvFX = ux * (des - cv) * 3.2f; gBhvFY = uy * (des - cv) * 3.2f;
+        float wf = (des - cv) * 5.0f;  // v9.11: stronger drive, capped
+        if (wf > 700) wf = 700; if (wf < -700) wf = -700;
+        gBhvFX = ux * wf; gBhvFY = uy * wf;
         // face the walk direction: side of the target along the body's right axis
         float side = ux * cosf(bAng) + uy * sinf(bAng);
         walkFaceT = side >= 0 ? 1.45f : -1.45f;
@@ -847,6 +866,7 @@ void loop() {
       else if (et < 9.0f) { bhvHeadPitch = -0.05f; exSquash = -0.025f * (1.0f - (et - 7.6f) / 1.4f); }  // deep breath
       else { bhvState = 0; nextActionAt = t0 + 5000 + (rand() % 5000); Serial.println("[bhv] done -> idle"); }
     }
+    gWalkActive = (bhvState == 1);  // read by next frame's controller/physics
   }
 
   // --- landing / free-fall bookkeeping (flail while airborne) ---
