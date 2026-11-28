@@ -37,3 +37,23 @@ proxy-blocked). HTTPS/Cloudflare works from every side.
   falls back to the setup AP on next boot / join timeout).
 - Firmware hosting for OTA payloads: Muse built-in storage upload
   of firmware.bin; the returned URL goes into the announcement.
+
+## Resolution (2026-11-28 evening)
+- v9.17 era OTA always failed with a bare "OTA err". Remote log
+  (device POSTs event lines to board /log -> KV, added after D1
+  turned out to be outside the API token's scope) showed the cause:
+  poll and boot-time posts succeeded, but every HTTPS request made
+  while another WiFiClientSecure object was still in scope failed
+  with HTTP -1. pollBoard's client was alive when doOTA() ran, and
+  doOTA's client was alive when the result postHello() ran.
+- v9.19 fix: scope every TLS client so it is destroyed before the
+  next network call (poll scope, then download scope, then posts).
+- Firmware binaries are served by the board itself (KV key "fw",
+  GET /fw) because muse.ai file URLs return 403 to the device.
+  Publish = cf.py kv-put-bin <acct> <kv-ns> fw <firmware.bin>,
+  then announce {"v":N,"url":"https://muse-body.rst34shimizuku.workers.dev/fw","k":...}.
+- Proof: 2026-11-28 18:54 JST the device (v9.19, manually flashed)
+  downloaded v9.20 from /fw, wrote 2,753,904 bytes err=0, rebooted
+  (reset=3) and posted hello v92000 online. OTA is fully working.
+- Diagnostics on the board: GET /diag?k= (last poll / last fw hit),
+  GET /logs?k= (recent device log batches), GET /hello?k=.
