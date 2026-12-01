@@ -2895,10 +2895,18 @@ static void actFrameInner(uint32_t now, float frame, bool shake) {
   bool wakeGrace = inWakeClip && (now - gActMs < 900);
   bool postWake = now < gWakeCalmUntil;
   if (gAct == ACT_SLEEP) {
-    if (pressed || sleepTgl || extreme) actEnterWake(now);
+    if (pressed || sleepTgl || extreme) {
+      actEnterWake(now);
+#ifdef VOICE
+      if (pressed) voiceSayChecked("こんにちは");  // BtnA wake-up greeting
+#endif
+    }
   } else if ((pressed && !wakeGrace) || (extreme && !inWakeClip && !postWake)) {  // handover to physics
     gActWhy = pressed ? 1 : 2;
     actEnterRagdoll(now, pressed);
+#ifdef VOICE
+    if (pressed) voiceSayChecked("こんにちは");  // BtnA poke greeting (FW 100113)
+#endif
     return;
   }
   // Settle-squash spring (kicked on GETUP -> IDLE in actEnter).
