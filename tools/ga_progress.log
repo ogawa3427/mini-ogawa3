@@ -1,0 +1,164 @@
+gen 0: best -13.0 median -56.0 (30s)
+gen 1: best -13.0 median -50.5 (17s)
+gen 0: best 140.5 median -55.5 (189s)
+gen 1: best 191.5 median -50.5 (177s)
+gen 2: best 191.5 median -56.0 (196s)
+gen 3: best 191.5 median -29.0 (171s)
+gen 4: best 191.5 median -14.5 (171s)
+gen 5: best 191.5 median 116.0 (157s)
+gen 6: best 209.5 median 150.5 (170s)
+gen 7: best 209.5 median 173.5 (176s)
+gen 8: best 253.5 median 176.5 (170s)
+gen 9: best -59.5 median -106.0 (187s)
+gen 10: best -11.5 median -104.5 (170s)
+gen 11: best -4.5 median -84.0 (158s)
+gen 12: best 37.0 median -82.5 (176s)
+gen 13: best 37.0 median -106.5 (200s) audit OK
+gen 14: best 37.0 median -84.5 (171s) audit OK
+gen 15: best 37.0 median -81.5 (172s) audit OK
+gen 16: best 37.0 median -80.5 (178s) audit OK
+gen 17: best 37.0 median -81.0 (170s) audit OK
+gen 18: best 70.5 median -60.5 (170s) audit OK
+gen 19: best 70.5 median -64.5 (169s) audit OK
+gen 20: best 70.5 median -66.5 (171s) audit OK
+gen 21: best 70.5 median -60.5 (168s) audit OK
+gen 22: best 70.5 median -66.5 (170s) audit OK
+gen 23: best 70.5 median -106.0 (522s) audit OK
+# start gen=24 kpi=v3
+gen 24: best 45.5 median -106.0 (462s) audit OK
+gen 25: best 48.0 median -90.5 (417s) audit OK
+gen 26: best 48.0 median -81.5 (459s) audit OK
+gen 27: best 48.0 median -80.0 (432s) audit OK
+gen 28: best 51.0 median -63.0 (430s) audit OK
+gen 29: best 51.0 median -59.5 (431s) audit OK
+gen 30: best 51.0 median -58.5 (431s) audit OK
+gen 31: best 51.5 median -59.0 (438s) audit OK
+gen 32: best 51.5 median -59.0 (452s) audit OK
+gen 33: best 51.5 median -59.0 (417s) audit OK
+gen 34: best 51.5 median -23.0 (429s) audit OK
+gen 35: best 51.5 median -58.5 (436s) audit OK
+gen 36: best 85.5 median -19.0 (469s) audit OK
+# start gen=37 kpi=v4
+# start gen=37 kpi=v4
+gen 37: best 45.5 median -105.0 (188s) audit OK
+gen 38: best 45.5 median -87.0 (175s) audit OK
+gen 39: best 45.5 median -80.5 (176s) audit OK
+gen 40: best 45.5 median -79.0 (174s) audit OK
+gen 41: best 45.5 median -74.5 (173s) audit OK
+gen 42: best 45.5 median -59.0 (172s) audit OK
+gen 43: best 45.5 median -59.0 (188s) audit OK
+gen 44: best 45.5 median -70.0 (171s) audit OK
+# start gen=45 kpi=v5
+gen 45: best 31.5 median -106.5 (188s) audit OK
+# start gen=46 kpi=v5
+gen 46: best 31.5 median -106.5 (50s) audit OK
+gen 47: best 31.5 median -102.5 (49s) audit OK
+gen 48: best 31.5 median -103.0 (49s) audit OK
+gen 49: best 31.5 median -98.5 (49s) audit OK
+gen 50: best 31.5 median -95.5 (49s) audit OK
+gen 51: best 31.5 median -80.5 (49s) audit OK
+gen 52: best 31.5 median -78.5 (49s) audit OK
+gen 53: best 82.5 median -80.5 (49s) audit OK
+gen 54: best 82.5 median -86.0 (49s) audit OK
+gen 55: best 82.5 median -52.5 (49s) audit OK
+gen 56: best 82.5 median -78.5 (49s) audit OK
+gen 57: best 82.5 median -48.5 (49s) audit OK
+gen 58: best 82.5 median -56.5 (49s) audit OK
+gen 59: best 82.5 median -76.5 (50s) audit OK
+gen 60: best 82.5 median -73.5 (49s) audit OK
+gen 61: best 82.5 median -73.5 (49s) audit OK
+# start gen=61 kpi=v6
+gen 61: best 86.5 median -105.0 (50s) audit OK
+gen 62: best 86.5 median -102.5 (49s) audit OK
+gen 63: best 86.5 median -97.5 (49s) audit OK
+gen 64: best 86.5 median -91.0 (49s) audit OK
+gen 65: best 86.5 median -80.5 (49s) audit OK
+gen 66: best 86.5 median -79.5 (49s) audit OK
+gen 67: best 86.5 median -75.5 (49s) audit OK
+gen 68: best 86.5 median -76.5 (49s) audit OK
+gen 69: best 86.5 median -71.0 (49s) audit OK
+gen 70: best 86.5 median -74.5 (49s) audit OK
+gen 71: best 86.5 median -74.0 (49s) audit OK
+gen 72: best 86.5 median -75.0 (49s) audit OK
+gen 73: best 86.5 median -76.0 (50s) audit OK
+gen 74: best 86.5 median -71.5 (49s) audit OK
+gen 75: best 111.5 median -47.5 (49s) audit OK
+gen 76: best 111.5 median -40.5 (49s) audit OK
+gen 77: best 111.5 median -74.5 (49s) audit OK
+gen 78: best 111.5 median -74.0 (50s) audit OK
+gen 79: best 111.5 median -74.5 (49s) audit OK
+gen 80: best 111.5 median -74.0 (49s) audit OK
+gen 81: best 111.5 median -74.0 (49s) audit OK
+gen 82: best 111.5 median -41.5 (49s) audit OK
+gen 83: best 111.5 median -79.0 (49s) audit OK
+gen 84: best 111.5 median -46.0 (49s) audit OK
+gen 85: best 111.5 median -33.0 (49s) audit OK
+gen 86: best 111.5 median -40.2 (49s) audit OK
+gen 87: best 111.5 median -35.5 (49s) audit OK
+gen 88: best 111.5 median -38.0 (49s) audit OK
+gen 89: best 111.5 median -27.0 (49s) audit OK
+gen 90: best 111.5 median -21.8 (49s) audit OK
+gen 91: best 111.5 median -35.0 (49s) audit OK
+gen 92: best 111.5 median -35.5 (49s) audit OK
+# start gen=93 kpi=v7
+gen 93: best 101.5 median -109.0 (49s) audit OK
+gen 94: best 101.5 median -105.5 (49s) audit OK
+gen 95: best 101.5 median -104.5 (49s) audit OK
+gen 96: best 101.5 median -103.0 (49s) audit OK
+gen 97: best 101.5 median -99.0 (49s) audit OK
+# start gen=98 kpi=v8
+gen 98: best 64.5 median -108.0 (49s) audit OK
+gen 99: best 64.5 median -107.0 (49s) audit OK
+gen 100: best 64.5 median -106.5 (49s) audit OK
+gen 101: best 64.5 median -104.0 (49s) audit OK
+gen 102: best 64.5 median -103.5 (49s) audit OK
+gen 103: best 64.5 median -105.5 (49s) audit OK
+gen 104: best 64.5 median -111.5 (49s) audit OK
+# start gen=105 kpi=v9
+gen 105: best 25.5 median -115.5 (47s) audit OK
+gen 106: best 25.5 median -107.0 (47s) audit OK
+gen 107: best 25.5 median -109.0 (47s) audit OK
+gen 108: best 25.5 median -108.0 (47s) audit OK
+gen 109: best 25.5 median -107.0 (47s) audit OK
+gen 110: best 25.5 median -110.0 (47s) audit OK
+gen 111: best 25.5 median -107.0 (48s) audit OK
+gen 112: best 25.5 median -106.0 (47s) audit OK
+gen 113: best 25.5 median -108.5 (47s) audit OK
+gen 114: best 25.5 median -107.5 (47s) audit OK
+gen 115: best 25.5 median -111.0 (48s) audit OK
+gen 116: best 25.5 median -114.5 (47s) audit OK
+gen 117: best 25.5 median -111.5 (47s) audit OK
+gen 118: best 25.5 median -108.0 (47s) audit OK
+# start gen=119 kpi=v9
+gen 119: best 25.5 median -112.5 (47s) audit OK
+gen 120: best 25.5 median -108.0 (47s) audit OK
+gen 121: best 25.5 median -109.0 (47s) audit OK
+gen 122: best 25.5 median -110.5 (48s) audit OK
+gen 123: best 25.5 median -113.5 (47s) audit OK
+gen 124: best 25.5 median -107.5 (47s) audit OK
+gen 125: best 25.5 median -107.5 (47s) audit OK
+gen 126: best 25.5 median -108.0 (47s) audit OK
+gen 127: best 25.5 median -108.0 (47s) audit OK
+gen 128: best 25.5 median -105.5 (47s) audit OK
+gen 129: best 25.5 median -107.0 (47s) audit OK
+gen 130: best 25.5 median -107.0 (47s) audit OK
+gen 131: best 25.5 median -106.5 (47s) audit OK
+gen 132: best 25.5 median -109.0 (47s) audit OK
+gen 133: best 25.5 median -109.5 (47s) audit OK
+gen 134: best 25.5 median -112.0 (47s) audit OK
+gen 135: best 25.5 median -110.0 (48s) audit OK
+gen 136: best 25.5 median -108.5 (47s) audit OK
+gen 137: best 25.5 median -110.0 (47s) audit OK
+gen 138: best 25.5 median -108.5 (48s) audit OK
+gen 139: best 25.5 median -106.5 (47s) audit OK
+gen 140: best 25.5 median -108.5 (47s) audit OK
+gen 141: best 25.5 median -107.0 (48s) audit OK
+gen 142: best 25.5 median -107.0 (48s) audit OK
+# start gen=143 kpi=v10
+gen 143: best 25.5 median -111.0 (47s) audit OK
+gen 144: best 25.5 median -109.0 (47s) audit OK
+gen 145: best 25.5 median -108.5 (47s) audit OK
+gen 146: best 25.5 median -107.0 (47s) audit OK
+gen 147: best 25.5 median -107.0 (47s) audit OK
+gen 148: best 25.5 median -107.5 (47s) audit OK
+gen 149: best 25.5 median -105.5 (47s) audit OK

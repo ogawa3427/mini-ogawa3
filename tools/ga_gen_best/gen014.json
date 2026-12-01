@@ -1,0 +1,69 @@
+{
+ "gen": 14,
+ "fitness": 37.0,
+ "params": {
+  "GA_ROLLK": 273015.44963309646,
+  "GA_ROLLD": 88188.94652213727,
+  "GA_ROLLCAP": 416773.48443372315,
+  "GA_RISEK1": 339181.5280305296,
+  "GA_RISEK2": 814519.6227401609,
+  "GA_RISED": 151546.876483147,
+  "GA_RISECAP1": 447670.1212686359,
+  "GA_RISECAP2": 598450.5005440612,
+  "GA_DTUCK": 1.095873679622216,
+  "GA_DPUSH": 0.5826256351374527,
+  "GA_DKNEEL": 0.6201236260799101,
+  "GA_STEPDUR": 0.5085285852109502,
+  "GA_SAHIP": 6138783.097744256,
+  "GA_SAKNEE": 2021767.8278706842,
+  "GA_SBHIP": 4253280.215344587,
+  "GA_SBKNEE": 2369062.5271726456,
+  "GA_TUCKHIP": -1.795790072302803,
+  "GA_TUCKKNEE": 2.0624323429347045,
+  "GA_KNEELHIP": -1.636655566697894,
+  "GA_PLANTOFFL": -7.312987631780015,
+  "GA_PLANTOFFR": 7.612958579742909,
+  "GA_DIZZYW": 7.0294332201296506
+ },
+ "audit": {
+  "verdict": "OK",
+  "problems": [],
+  "rows": [
+   {
+    "scenario": "DOWN",
+    "score": 53.0,
+    "recoveries": 1,
+    "respawn": false,
+    "final_up": true
+   },
+   {
+    "scenario": "TIP",
+    "score": -20.0,
+    "recoveries": 1,
+    "respawn": true,
+    "final_up": true
+   },
+   {
+    "scenario": "ROT90",
+    "score": 44.0,
+    "recoveries": 1,
+    "respawn": false,
+    "final_up": true
+   },
+   {
+    "scenario": "ROT-90",
+    "score": -19.0,
+    "recoveries": 0,
+    "respawn": false,
+    "final_up": false
+   },
+   {
+    "scenario": "ROT180",
+    "score": -21.0,
+    "recoveries": 0,
+    "respawn": true,
+    "final_up": false
+   }
+  ]
+ }
+}
