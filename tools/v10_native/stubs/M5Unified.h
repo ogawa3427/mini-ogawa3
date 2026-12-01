@@ -8,14 +8,15 @@
 struct FakeSerial {
   void begin(int) {}
   void println(const char* s) { printf("%s\n", s); fflush(stdout); }
+  void print(const char* s) { fputs(s, stdout); fflush(stdout); }
   void printf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); fflush(stdout); }
 };
 extern FakeSerial Serial;
-struct FakeBtn { bool wasPressed(); };
+struct FakeBtn { int id = 0; bool wasPressed(); bool isPressed(); };
 struct FakeImu { bool getAccel(float* x, float* y, float* z); };
-struct FakeDisplay { void setRotation(int) {} };
+struct FakeDisplay { void setRotation(int) {} void setBrightness(int v); };
 struct M5Class {
-  FakeImu Imu; FakeBtn BtnA; FakeDisplay Display;
+  FakeImu Imu; FakeBtn BtnA{0}; FakeBtn BtnB{1}; FakeDisplay Display;
   struct Cfg {};
   Cfg config() { return Cfg(); }
   void begin(Cfg) {}
