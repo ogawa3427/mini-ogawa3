@@ -1,0 +1,51 @@
+{
+ "gen": 15,
+ "fitness": 300.0,
+ "params": {
+  "GA_WALK_SWING": 0.30528291750472375,
+  "GA_WALK_CLEAR": 9.29210473954008,
+  "GA_WALK_LEANK": 0.010672509226378891,
+  "GA_WALK_CROUCH": 0.12,
+  "GA_WALK_PUSH": 52.93600235176456,
+  "GA_WALK_WALL": 25.0,
+  "GA_WALK_HIPGAIN": 0.45191980725524056,
+  "GA_WALK_CROUCHHIP": 0.0,
+  "GA_WALK_ROOTK": 999999.9999999995,
+  "GA_WALK_ROOTD": 159999.9999999999,
+  "GA_WALK_GATE": -2.3954511119726645,
+  "GA_WALK_MARGIN": 6.0,
+  "GA_WALK_ROOTCAP": 400000.0,
+  "GA_WALK_STEPLEN": 30.0,
+  "GA_WALK_KNEESW": 0.95,
+  "GA_WALK_PLANT": 0.15,
+  "GA_WALK_SHIFTTOL": 12.0,
+  "GA_WALK_SHIFTMO": 1.6
+ },
+ "metrics": {
+  "t": 55.0,
+  "up": 55.0,
+  "path": 1447,
+  "net": 31,
+  "steps": 102,
+  "alt": 86,
+  "clr": 8.5,
+  "clrmax": 9.9,
+  "ss": 0.54,
+  "sep": 15,
+  "falls": 0,
+  "hiph": 58.2,
+  "hip0": 58.9,
+  "knee": 0.13,
+  "tiltm": 0.072,
+  "slen": 18.0,
+  "dsep": 16.6,
+  "respawn": false,
+  "nat": 90.0,
+  "nat_parts": {
+   "clr": 25.0,
+   "hip": 25.0,
+   "tilt": 20.0,
+   "slen": 20.0
+  }
+ }
+}
