@@ -1,3 +1,12 @@
 .pio/
 __pycache__/
 *.pyc
+*.bin
+tools/v10_native/v10_native*
+tools/v10_native/v10_fb.raw
+tools/v10_native/frames/
+tools/v10_native/frames_colors/
+tools/rl_env/env_server
+tools/rl_env/fric_test/env_server
+tools/rl_env/selfcol_test/
+tools/ga_run*.out
