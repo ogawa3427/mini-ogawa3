@@ -24,6 +24,7 @@ OUT_BIN = sys.argv[2] if len(sys.argv) > 2 else "model_c20.mdl"
 OUT_H = sys.argv[3] if len(sys.argv) > 3 else "model_c20.h"
 CELL = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0  # vertex-clustering cell size (0 = off)
 OUT6 = sys.argv[5] if len(sys.argv) > 5 else ""  # optional MDL6 output prefix (segment ids)
+OUT7 = sys.argv[6] if len(sys.argv) > 6 else ""  # optional MDL7 output prefix (MDL6 + skin blend)
 
 
 def load_glb(path):
@@ -164,12 +165,19 @@ def main():
     footv = (seg == 0) & (loc[:, 1] <= -0.42) & (np.abs(loc[:, 0]) <= 0.10)
     seg[footv] = np.where(loc[footv, 0] < 0, 10, 11)
     print("segment verts:", {int(x): int((seg == x).sum()) for x in range(12)})
+    # (MDL7 joint table lives at the weight bake below, in
+    # rest-pose world px -- see SEG7 / JOINTS7 there.)
     if CELL > 0:
         # Vertex-clustering decimation: merge verts sharing a grid cell
         # (representative = centroid), drop degenerate tris, recompute normals.
         lo0 = V.min(axis=0)
         # non-uniform: keep the head/face region fine, cluster the body coarser
         cellv = np.where(V[:, 1] > 0.49, CELL, CELL * 1.75)
+        # NOTE: pivot-local clustering refinement was tried (finer
+        # cells near joints) and rejected: on this chibi model the
+        # joint bands cover much of the body, so tri count grew
+        # +40..70% for little visual gain. The blend bands in
+        # JOINTS7 do the work instead.
         keys = np.floor((V - lo0) / cellv[:, None]).astype(np.int64)
         # never merge across part labels: a shared cluster would drag
         # body verts with the arm/leg (the "ghost" artifact)
@@ -250,6 +258,91 @@ def main():
             f.write(",".join(str(b) for b in raw[i:i + 20]) + ",\n")
         f.write("};\n")
 
+    # --- skin blend weights (MDL7): smooth skinning across joints.
+    # Hard per-vertex segment ids make every bend separate on the
+    # outside and pinch on the inside (background holes, jagged
+    # notches -- the "lotus root" look). For each vertex near a
+    # joint, emit the segment across the joint (seg2) and a blend
+    # weight peaking at 0.5 ON the joint line.
+    #
+    # FW 100111 rebake: the FW 100110 bake measured the weight by
+    # 3D distance to the child segment's render ANCHOR (its centre)
+    # with radii up to 0.13 model units (~27 px) -- larger than the
+    # limb segments themselves (24-27 px). Audit of that bake:
+    # EVERY limb vertex sat in some band with mean weight
+    # 0.35-0.45, so ~40% of every bend dissolved into rubber smear
+    # across whole segments (the "gummy" look). The weight is now
+    # a function of the vertex's AXIAL distance from the true
+    # joint line in rest-pose world px (mirroring the calibrated
+    # geometry of tools/skin_check.py): 0.5 at the joint, smooth-
+    # step to 0 at +-R_ax along the limb, gated to R_rad around
+    # the limb axis. Segment middles stay rigid; only joints whose
+    # pair contains the vertex's own segment are considered; the
+    # strongest wins.
+    # seg -> (spawn centre rel hip, render anchor (x, y), px/unit)
+    SEG7 = [
+        ((0, -27), (0.000, 0.0275), 144.0),
+        ((0, -70), (0.000, 0.326), 144.0),
+        ((-19, -35), (-0.132, 0.083), 144.0),
+        ((19, -35), (0.132, 0.083), 144.0),
+        ((-19, -9), (-0.132, -0.0975), 144.0),
+        ((19, -9), (0.132, -0.0975), 144.0),
+        ((-8, 14), (-0.038, -0.227), 208.8),
+        ((8, 14), (0.038, -0.227), 208.8),
+        ((-8, 41), (-0.038, -0.356), 208.8),
+        ((8, 41), (0.038, -0.356), 208.8),
+        ((-8, 56), (-0.038, -0.428), 208.8),
+        ((8, 56), (0.038, -0.428), 208.8),
+    ]
+    # (parent seg, child seg, pivot rel hip, axial radius, radial gate)
+    JOINTS7 = [
+        (0, 1, (0, -54), 9.0, 20.0),      # neck
+        (0, 2, (-17, -48), 10.0, 16.0),   # shoulder L
+        (0, 3, (17, -48), 10.0, 16.0),    # shoulder R
+        (2, 4, (-19, -22), 10.0, 12.0),   # elbow L
+        (3, 5, (19, -22), 10.0, 12.0),    # elbow R
+        (0, 6, (-8, 0), 11.0, 22.0),      # hip L
+        (0, 7, (8, 0), 11.0, 22.0),       # hip R
+        (6, 8, (-8, 27), 11.0, 14.0),     # knee L
+        (7, 9, (8, 27), 11.0, 14.0),      # knee R
+        (8, 10, (-8, 54), 8.0, 12.0),     # ankle L
+        (9, 11, (8, 54), 8.0, 12.0),      # ankle R
+    ]
+    locf = V - center
+    Wrest = np.zeros((len(V), 2))
+    for i in range(len(V)):
+        (sp, an, ppu) = SEG7[int(seg[i])]
+        Wrest[i, 0] = sp[0] + (locf[i, 0] - an[0]) * ppu
+        Wrest[i, 1] = sp[1] - (locf[i, 1] - an[1]) * ppu
+    seg2 = np.full(len(V), 255, dtype=np.uint8)
+    w2 = np.zeros(len(V), dtype=np.uint8)
+    for i in range(len(V)):
+        bw, bo = 0.0, 255
+        s = int(seg[i])
+        for (pa, ch, piv, rax, rrad) in JOINTS7:
+            if s != pa and s != ch:
+                continue
+            cs = SEG7[ch][0]
+            axv = (cs[0] - piv[0], cs[1] - piv[1])
+            aln = math.hypot(axv[0], axv[1])
+            axv = (axv[0] / aln, axv[1] / aln)
+            rx = Wrest[i, 0] - piv[0]
+            ry = Wrest[i, 1] - piv[1]
+            axial = rx * axv[0] + ry * axv[1]
+            if abs(axial) >= rax:
+                continue
+            radial = math.hypot(rx - axial * axv[0], ry - axial * axv[1])
+            if radial >= rrad:
+                continue
+            t = abs(axial) / rax
+            w = 0.5 * (1.0 - t * t * (3.0 - 2.0 * t))
+            if w > bw:
+                bw, bo = w, (ch if s == pa else pa)
+        if bo != 255:
+            seg2[i] = bo
+            w2[i] = int(round(bw * 255))
+    print(f"skin blend: {(w2 > 0).sum()} band verts / {len(V)}")
+
     if OUT6:
         with open(OUT6 + ".mdl", "wb") as f:
             f.write(b"MDL6")
@@ -272,6 +365,31 @@ def main():
                 f.write(",".join(str(b) for b in raw6[i:i + 20]) + ",\n")
             f.write("};\n")
         print(f"{OUT6}.mdl: {len(raw6)} bytes (MDL6)")
+
+    if OUT7:
+        with open(OUT7 + ".mdl", "wb") as f:
+            f.write(b"MDL7")
+            f.write(struct.pack("<II", len(q), len(tris)))
+            f.write(struct.pack("<3f", *center))
+            f.write(struct.pack("<f", scale / 32767.0))
+            f.write(q.astype("<i2").tobytes())
+            for t in tris:
+                f.write(struct.pack("<3H H 3b B B B", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], 0))
+            f.write(arm_w.tobytes())
+            f.write(leg_w.tobytes())
+            f.write(knee_w.tobytes())
+            f.write(seg.astype(np.uint8).tobytes())
+            f.write(seg2.tobytes())
+            f.write(w2.tobytes())
+        raw7 = open(OUT7 + ".mdl", "rb").read()
+        with open(OUT7 + ".h", "w") as f:
+            f.write("// generated by tools/glb_convert.py - do not edit (MDL7, v10 segments + skin blend)\n")
+            f.write("#pragma once\n#include <stdint.h>\n")
+            f.write(f"static const uint8_t kModelC20Mdl7[{len(raw7)}] = {{\n")
+            for i in range(0, len(raw7), 20):
+                f.write(",".join(str(b) for b in raw7[i:i + 20]) + ",\n")
+            f.write("};\n")
+        print(f"{OUT7}.mdl: {len(raw7)} bytes (MDL7)")
 
     import os
     print(f"verts={len(q)} tris={len(tris)}")

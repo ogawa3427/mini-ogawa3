@@ -71,6 +71,8 @@ static void logEvt(const char* fmt, ...) {
   gLogDirty = true;
 }
 
+void otaLog(const char* line) { logEvt("%s", line); }
+
 static void postLog() {
   if (!gLogDirty || gLogLen == 0) return;
   WiFiClientSecure client;

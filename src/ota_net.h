@@ -19,5 +19,10 @@
 void otaSetup();
 void otaLoop();
 void otaClearWifi();
+// Append one line to the remote log ring buffer (posted to the
+// board's /log every ~15 s while online). Used by the v10 1-s
+// physics status line so device behaviour is visible without a
+// serial cable.
+void otaLog(const char* line);
 // Short status for the on-screen corner label ("v91500 wifi" etc.).
 const char* otaStatusText();
