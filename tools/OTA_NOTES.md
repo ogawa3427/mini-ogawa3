@@ -57,3 +57,20 @@ proxy-blocked). HTTPS/Cloudflare works from every side.
   (reset=3) and posted hello v92000 online. OTA is fully working.
 - Diagnostics on the board: GET /diag?k= (last poll / last fw hit),
   GET /logs?k= (recent device log batches), GET /hello?k=.
+
+## Storage layout change (2026-12-01)
+- Per the user ("KVはファームだけ置きなよ"), KV namespace "muse-body"
+  now holds ONLY the "fw" firmware binary. The KV free write quota
+  (1,000/day) had been exhausted on 2026-11-30 by /log + lastpoll
+  writes, blocking the FW 100109 ship for ~9 hours (429s).
+- Everything else moved to D1 (db "muse-body", binding DB): device
+  logs + meta (lastpoll/lastfw/hello) as before, plus a new table
+  kv2 (k TEXT PK, enc TEXT, v TEXT) holding announce, ga:status,
+  rl:status, game:html as raw text (enc='text') and rl:gif /
+  ga:gif:<gen> as base64 (enc='b64'; largest, ga:gif:5, is
+  1,059,568 B raw). Worker reads/writes D1 for all of these; the
+  only remaining KV access is GET "fw" (plus a read-only fallback
+  for "announce" if D1 has none). All public endpoints unchanged;
+  server-side publishers (ga_server_publish.py, rl_anim.py) work
+  as-is. Migration verified by sha256 on every value and live
+  endpoint checks before/after deleting the 92 non-fw KV keys.
