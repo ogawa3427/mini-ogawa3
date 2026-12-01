@@ -23,6 +23,16 @@
 #include "policy_rl8.h"
 #endif
 
+// Voice (FW 100112, MakoTalk): implemented further down, after the
+// acting-layer globals (the say path needs gAct for the sleep
+// drop). These are no-ops in builds without -DVOICE -- in
+// particular the native harness, whose behaviour must not change.
+static void voiceSetup();
+static void voiceSerialPoll();
+static void voiceBoardSay(const char* text);
+static bool actIsSleeping();  // defined with the acting globals (false without ACTING)
+static volatile bool gSpeaking = false;  // TTS playing; read by the acting head bob
+
 static const float WW = 270.0f, WH = 480.0f;   // world (sim scale)
 static const float RS = 0.5f;                  // render scale
 static const float GRAV = 1500.0f;
@@ -1419,6 +1429,132 @@ static void render() {
   canvas.pushSprite(0, 0);
 }
 
+// ---------------- voice: MakoTalk (VOICEVOX ずんだもん) ----------------
+// FW 100112: the body speaks standalone -- no Mac needed. Speech
+// synthesis is MakoTalk (offline Japanese TTS, kana input only):
+//   MakoTalk／原著作者：まこと
+//   https://github.com/airuyoshii-ai/makotalk-arduino
+// vendored under lib/MakoTalk; the voice image carries its own
+// credit data and the library speaks the credit on first use.
+// Wiring mirrors the proven v6 line exactly: mbegin() FIRST, then
+// the ES8311 register set + the M5PM1 amp bit. Synthesis runs on
+// its own FreeRTOS task fed by a queue, so mspeak() never blocks
+// the render/physics loop (at worst FIXED_TICK turns a synthesis
+// burst into a brief slow-motion hiccup). Volume 70: the battery
+// rule for this speaker is < 75%.
+//   Serial (Mac bridge): say:<kana> / voice:on / voice:off / wifireset
+//   Board (Mac-free):    ota_net polls the Worker's D1 /say queue
+//                        on the /ota cadence -> voiceBoardSay().
+// While ACT_SLEEP the body does not speak: items are dropped with
+// a log line (an utterance already playing finishes).
+#ifdef VOICE
+#include <MakoTalk.h>
+#include <MakoTalkVoiceDefault.h>
+
+static constexpr uint8_t kVoiceCodecAddr = 0x18;  // ES8311
+static constexpr uint8_t kVoicePmicAddr = 0x6E;   // M5PM1
+
+static void voiceCodecAndAmpOn() {
+  static constexpr uint8_t kRegs[][2] = {
+    {0x00, 0x80}, {0x01, 0xB5}, {0x02, 0x18}, {0x0D, 0x01},
+    {0x12, 0x00}, {0x13, 0x10}, {0x32, 0xA7}, {0x37, 0x08},
+  };
+  for (auto& r : kRegs) {
+    M5.In_I2C.writeRegister8(kVoiceCodecAddr, r[0], r[1], 100000);
+  }
+  M5.In_I2C.bitOn(kVoicePmicAddr, 0x11, 0b00001000, 100000);
+}
+
+struct VoiceSayItem { char text[192]; };
+static QueueHandle_t gSayQueue = nullptr;
+static bool gVoiceOn = true;   // FW 100112: voice default ON (the user asked for voice)
+
+static void voiceSpeakTask(void*) {
+  VoiceSayItem item;
+  while (true) {
+    if (xQueueReceive(gSayQueue, &item, portMAX_DELAY) == pdTRUE) {
+      gSpeaking = true;
+      Serial.printf("[voice] speak: %s\n", item.text);
+      mspeak(item.text);
+      gSpeaking = false;
+    }
+  }
+}
+
+static void voiceQueueSpeak(const char* text) {
+  if (!gVoiceOn) { Serial.println("[voice] say ignored (voice off)"); return; }
+  if (!gSayQueue || !text || !*text) return;
+  VoiceSayItem item;
+  strncpy(item.text, text, sizeof(item.text) - 1);
+  item.text[sizeof(item.text) - 1] = '\0';
+  if (xQueueSend(gSayQueue, &item, 0) != pdTRUE)
+    Serial.println("[voice] say queue full, dropped");
+}
+
+// Shared entry for serial and board speech: asleep = drop + log.
+static void voiceSayChecked(const char* text) {
+  if (actIsSleeping()) {
+    Serial.printf("[voice] say dropped (sleep): %s\n", text);
+    otaLog("[voice] say dropped (sleep)");
+    return;
+  }
+  voiceQueueSpeak(text);
+}
+
+static void voiceSetup() {
+  if (!mbegin(MAKOTALK_VOICE_DEFAULT, 17, 15, 14, I2S_NUM_1)) {
+    Serial.printf("[voice] mbegin failed: %s\n", mlastError());
+    return;
+  }
+  voiceCodecAndAmpOn();
+  msetVolume(70);
+  gSayQueue = xQueueCreate(4, sizeof(VoiceSayItem));
+  xTaskCreatePinnedToCore(voiceSpeakTask, "speak", 8192, nullptr, 1, nullptr, 0);
+  Serial.println("[voice] audio ready (MakoTalk, vol 70, default on)");
+  otaLog("[voice] audio ready");
+}
+
+static void voiceBoardSay(const char* text) {
+  Serial.printf("[voice] board say: %s\n", text);
+  voiceSayChecked(text);
+}
+
+static void voiceHandleLine(char* line) {
+  if (strncmp(line, "say:", 4) == 0) {
+    voiceSayChecked(line + 4);
+  } else if (strncmp(line, "voice:on", 8) == 0) {
+    gVoiceOn = true;
+    Serial.println("[voice] voice on");
+  } else if (strncmp(line, "voice:off", 9) == 0) {
+    gVoiceOn = false;
+    Serial.println("[voice] voice off");
+  } else if (strncmp(line, "wifireset", 9) == 0) {
+    otaClearWifi();
+  }
+}
+
+static void voiceSerialPoll() {
+  static char buf[224];
+  static int len = 0;
+  while (Serial.available() > 0) {
+    int c = Serial.read();
+    if (c < 0) break;
+    if (c == '\n' || c == '\r') {
+      if (len > 0) { buf[len] = '\0'; voiceHandleLine(buf); len = 0; }
+    } else if (len < (int)sizeof(buf) - 1) {
+      buf[len++] = (char)c;
+    }
+  }
+}
+#else
+static void voiceSetup() {}
+static void voiceSerialPoll() {}
+static void voiceBoardSay(const char*) {}
+#endif  // VOICE
+#ifndef ACTING
+static bool actIsSleeping() { return false; }
+#endif
+
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
@@ -1431,6 +1567,10 @@ void setup() {
   Serial.printf("[v10] mesh %s (nv=%u nt=%u)\n", gMeshOk ? "ok" : "FAILED", gNv, gNt);
   Serial.begin(115200);
   otaSetup();
+  voiceSetup();
+#ifdef VOICE
+  otaSetSayCallback(voiceBoardSay);
+#endif
   buildWorld();
 #ifdef ACTING
   // Self-collision pair topology, measured at the spawn pose
@@ -1469,6 +1609,7 @@ void setup() {
 // hop, no safety respawn in this layer.
 enum ActState { ACT_IDLE, ACT_WALK, ACT_GETUP, ACT_RAGDOLL, ACT_STUMBLE, ACT_EMOTE, ACT_SLEEP };
 static ActState gAct = ACT_IDLE;
+static bool actIsSleeping() { return gAct == ACT_SLEEP; }
 static uint32_t gActMs = 0;          // state entry time
 static bool gActInit = false;
 static float gActU = 135;            // root tangent coord (absolute)
@@ -2927,6 +3068,14 @@ static void actFrameInner(uint32_t now, float frame, bool shake) {
     float vel = frame > 0 ? wrapA(off - prevOff) / frame : 0;
     prevOff = off;
     float target = fmaxf(-0.35f, fminf(0.35f, -vel * 0.045f));
+    if (gSpeaking) {
+      // Talking nod (FW 100112): a gentle ~2.2 Hz bob while TTS
+      // plays. Zero contribution whenever gSpeaking is false, so
+      // silent behaviour (and every host benchmark) is unchanged.
+      static float spkPh = 0;
+      spkPh += frame * 6.28318f * 2.2f;
+      target += 0.05f * sinf(spkPh);
+    }
     gHeadVel += (55.0f * (target - gHeadOff) - 11.0f * gHeadVel) * frame;
     gHeadOff += gHeadVel * frame;
   }
@@ -3384,6 +3533,7 @@ static void frameBody(uint32_t now, float frame, bool doRender) {
 }
 
 void loop() {
+  voiceSerialPoll();
 #if defined(FIXED_TICK)
   // Fixed-timestep scheduler (device builds; the pio v10 env
   // defines FIXED_TICK). FW 100103 thrashed and respawn-looped on

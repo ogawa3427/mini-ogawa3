@@ -303,6 +303,44 @@ static void pollBoard() {
   }
 }
 
+// --- board speech queue (FW 100112): GET /say returns the oldest
+// pending item as {id, text} and marks it done server-side, or 204
+// when the queue is empty. See ota_net.h. ---
+static void (*gSayCb)(const char* text) = nullptr;
+void otaSetSayCallback(void (*cb)(const char* text)) { gSayCb = cb; }
+
+static void pollSay() {
+  if (!gSayCb) return;
+  long id = -1;
+  String text;
+  {  // scoped TLS client, destroyed before the callback runs
+     // (v9.19 rule: only one WiFiClientSecure alive at a time)
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(15000);
+    String url = String(kBoardBase) + "/say?k=" + kPayloadKey;
+    if (!http.begin(client, url)) return;
+    int code = http.GET();
+    if (code == 204) { http.end(); return; }
+    if (code != 200) {
+      Serial.printf("[ota] say poll http %d\n", code);
+      logEvt("say poll http %d", code);
+      http.end();
+      return;
+    }
+    String body = http.getString();
+    http.end();
+    id = jsonNum(body, "id");
+    text = jsonStr(body, "text");
+  }
+  if (id >= 0 && text.length() > 0) {
+    Serial.printf("[ota] say fetch id=%ld len=%d\n", id, (int)text.length());
+    logEvt("say fetch id=%ld", id);
+    gSayCb(text.c_str());
+  }
+}
+
 void otaSetup() {
   setStatus("wifi...");
   logEvt("boot fw=%d reset=%d", FW_VERSION, (int)esp_reset_reason());
@@ -373,6 +411,7 @@ void otaLoop() {
   if (millis() - gLastPoll > 30000) {
     gLastPoll = millis();
     pollBoard();
+    pollSay();
   }
   if (gLogDirty && millis() - gLogPostAt > 15000) {
     gLogPostAt = millis();

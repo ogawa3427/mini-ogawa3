@@ -26,3 +26,10 @@ void otaClearWifi();
 void otaLog(const char* line);
 // Short status for the on-screen corner label ("v91500 wifi" etc.).
 const char* otaStatusText();
+// Board speech queue (FW 100112): the Worker holds a D1-backed
+// /say queue so Muse can make the body speak with no Mac in the
+// loop. otaLoop polls it on the /ota cadence and hands each item
+// to the registered callback (the v10 voice layer). Fetching an
+// item marks it done on the board, so a crash mid-speak cannot
+// redeliver it forever; the fetch is logged on both sides.
+void otaSetSayCallback(void (*cb)(const char* text));

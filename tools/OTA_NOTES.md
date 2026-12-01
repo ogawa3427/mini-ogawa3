@@ -74,3 +74,22 @@ proxy-blocked). HTTPS/Cloudflare works from every side.
   server-side publishers (ga_server_publish.py, rl_anim.py) work
   as-is. Migration verified by sha256 on every value and live
   endpoint checks before/after deleting the 92 non-fw KV keys.
+
+## FW 100112: voice integrated + board speech queue (2026-12-01)
+- The v10 build now carries MakoTalk (ずんだもん TTS, -DVOICE):
+  the v6 line's proven recipe (mbegin first, then the ES8311
+  register set + M5PM1 amp bit), synthesis on its own FreeRTOS
+  task/queue so mspeak never blocks the render loop, volume 70
+  (battery rule < 75%), voice default ON. Serial commands via the
+  Mac bridge: say:<kana> / voice:on / voice:off / wifireset.
+- Size: 2,810,944 B in the 0x3D0000 slot (+1,266,160 over 100111;
+  the voice image is 1,237,660 B). ~1.19 MB of slot headroom left.
+- Board speech (Mac-free): D1 table say_queue(id, text, created,
+  done). POST /say {text, k} enqueues; the device polls
+  GET /say?k= on its 30 s /ota cadence, and the Worker marks the
+  item done ON FETCH (a crash mid-speak cannot loop forever; the
+  fetch is logged on both sides). While ACT_SLEEP the device
+  drops items with a log line. While TTS plays, the acting layer
+  adds a subtle ~2.2 Hz head nod (gSpeaking flag).
+- Host regression: default-DOWN harness logs byte-identical to
+  FW 100111 (acting + staged cores); hand_bench P3/P4 95.3%.
