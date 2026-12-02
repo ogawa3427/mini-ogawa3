@@ -7,7 +7,8 @@ M5StickS3 の画面の中で小さなキャラ（c20）を「飼う」ファー�
 
 ## 権利・ライセンス
 
-- **本リポジトリのコードとキャラ c20**：作者（ogawa）の個人著作物。
+- **本リポジトリのコード**：MIT License（`LICENSE` ファイル参照）。商用・改変・再配布可、著作権表示の保持が条件。
+- **キャラ c20 とそのモデルデータ**（`src/model_c20*` の各ファイル：.mdl / .h のモデルデータ一式）：MIT の対象外。© ogawa、全権利留保。無断利用・再配布不可。
 - **MakoTalk（ずんだもん音声）**：再配布しない。各自で公式から取得し `lib/MakoTalk` に置くこと。
   - MakoTalk／原著作者：まこと — https://github.com/airuyoshii-ai/makotalk-arduino
   - 音声は VOICEVOX「ずんだもん」を使用。利用時は MakoTalk および VOICEVOX の規約に従うこと。
